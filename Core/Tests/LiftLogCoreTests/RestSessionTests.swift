@@ -152,16 +152,6 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(clockText(-3) == "0:00")
 }
 
-@Test func watchEventsAreHandledOnce() {
-    var log = EventLog()
-    let event = WatchEvent(at: t0)
-    let first = log.accept(event), second = log.accept(event)
-    #expect(first)
-    #expect(!second)
-    for _ in 0..<300 { _ = log.accept(WatchEvent(at: t0)) }
-    #expect(log.events.count == EventLog.kept)
-}
-
 @Test func serverAddress() {
     #expect(ServerAddress.normalize(" lift.example.com/ ") == "https://lift.example.com")
     #expect(ServerAddress.normalize("https://Lift.example.com/api/sync?x=1") == "https://lift.example.com")

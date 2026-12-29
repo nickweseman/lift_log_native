@@ -327,3 +327,10 @@ costs/steps in advance so Nick's decision is one tap.
   current major versions without further verification asks.
 - Repo name: lift_log_native.
 - Remaining Nick input: go-ahead to build. Nothing else.
+
+## Revision 4 (2026-12-29): no phase gates
+
+- Nick's USB data connection is blocked, so nothing can be installed yet. Phases no longer wait for each other or
+  for sign-off: the whole app is built now, including the Watch logger and complication.
+- The acceptance criteria stay, as one device checklist for when USB works (`docs/device-session.md`).
+- Everything that can be checked without hardware is checked first and reported PASS/FAIL/UNVERIFIED with evidence.
