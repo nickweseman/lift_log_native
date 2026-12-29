@@ -6,7 +6,24 @@ import vm from 'node:vm';
 import { nativeIndex, ROOT } from '../scripts/build-web.mjs';
 import { handle, memoryStore, sampleState, TEST_CODE } from '../server/mock-server.mjs';
 
-export const settle = () => new Promise((r) => setTimeout(r, 15));
+let requests = 0;
+async function answer(request, store) {
+  requests++;
+  try {
+    return await handle(request, store);
+  } finally {
+    requests--;
+  }
+}
+
+// Until every request is answered and the page has had time to use the answer, however slow the machine.
+export async function settle() {
+  let busy;
+  do {
+    busy = requests > 0;
+    await new Promise((r) => setTimeout(r, 15));
+  } while (busy || requests > 0);
+}
 
 export async function loadApp({ boot, data = sampleState(), storage = {}, now } = {}) {
   const store = memoryStore({ 'shared-workout-database': JSON.stringify(data) });
@@ -32,7 +49,7 @@ export async function loadApp({ boot, data = sampleState(), storage = {}, now } 
     localStorage: new FakeStorage(),
     navigator: { onLine: true },
     location: { origin: 'https://liftlog.test' },
-    fetch: (url, init = {}) => handle(new Request('https://liftlog.test' + url, init), store),
+    fetch: (url, init = {}) => answer(new Request('https://liftlog.test' + url, init), store),
     setTimeout: (fn) => timers.push(fn),
     clearTimeout: (id) => (timers[id - 1] = null),
     setInterval() {},

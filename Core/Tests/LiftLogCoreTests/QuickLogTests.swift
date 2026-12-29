@@ -40,9 +40,11 @@ private func sample(current: String? = "a") -> PhoneState {
     let before = sample()
     var after = before, quick = QuickLog()
     quick.adjust(by: 2, in: before.workout)
-    #expect(quick.forgetOldEdit(in: before.workout) == false)
+    let early = quick.forgetOldEdit(in: before.workout)
+    #expect(!early)
     after.apply(try #require(quick.event(in: before.workout, at: t0)))
-    #expect(quick.forgetOldEdit(in: after.workout))
+    let forgotten = quick.forgetOldEdit(in: after.workout)
+    #expect(forgotten)
     #expect(quick.next(in: before.workout)?.reps == 8) // the same set in the next workout: planned reps again
 }
 
