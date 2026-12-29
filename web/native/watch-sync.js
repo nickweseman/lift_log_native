@@ -80,7 +80,10 @@ function publishWorkout() {
     const text = JSON.stringify(message);
     if (text === published) return;
     published = text;
-    nativeCall('setWorkout', message).then(nativeUpdate, () => (published = ''));
+    nativeCall('setWorkout', message).then(nativeUpdate, (e) => {
+      published = '';
+      console.error(e);
+    });
   });
 }
 

@@ -64,9 +64,13 @@ targets:
   LiftLogWatch:
     type: application
     platform: watchOS
-    sources: [ios/Watch]
+    sources: [ios/Watch, ios/WatchShared]
     dependencies:
       - package: LiftLogCore
+      - target: LiftLogComplication
+    entitlements: &appGroup # for simulators; the signing tool replaces it with its own
+      path: ios/Watch/Watch.entitlements
+      properties: { com.apple.security.application-groups: [group.com.nickweseman.liftlog] }
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog.watchkitapp
@@ -81,6 +85,26 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.nickweseman.liftlog
+        WKBackgroundModes: [physical-therapy]
+  LiftLogComplication:
+    type: app-extension
+    platform: watchOS
+    sources: [ios/Complication, ios/WatchShared]
+    dependencies:
+      - package: LiftLogCore
+    entitlements: *appGroup
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog.watchkitapp.widget
+        TARGETED_DEVICE_FAMILY: "4"
+        SKIP_INSTALL: YES
+    info:
+      path: ios/Complication/Info.plist
+      properties:
+        CFBundleDisplayName: Lift Log
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
   LiftLogUITests:
     type: bundle.ui-testing
     platform: iOS

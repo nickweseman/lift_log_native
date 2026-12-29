@@ -23,14 +23,31 @@ final class RestController {
         RestCommands.togglePause = { [weak self] in self?.change { $0.togglePause(at: .now) } }
         RestCommands.extend = { [weak self] in self?.change { $0.extend(at: .now) } }
         watch.onChange = { [weak self] in self?.notifyPage() }
-        watch.currentSession = { [weak self] in self?.session ?? RestSession() }
+        watch.currentRest = { [weak self] in self?.session ?? RestSession() }
+        watch.setRest = { [weak self] rest in self?.change { $0 = rest } }
         watch.activate()
         activity.onChange = { [weak self] in self?.notifyPage() }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.change { $0.dropIfAbandoned(at: .now) } }
         }
         change { $0.dropIfAbandoned(at: .now) }
+        #if DEBUG
+        logFromWatchForTest()
+        #endif
     }
+
+    #if DEBUG
+    /// UI test: a set logged on the Watch while this app is in the background.
+    private func logFromWatchForTest() {
+        guard let exercise = ProcessInfo.processInfo.environment["LIFTLOG_TEST_WATCH_LOG"] else { return }
+        let time = UIApplication.shared.beginBackgroundTask()
+        Task {
+            try? await Task.sleep(for: .seconds(12))
+            watch.receive([WatchEvent(at: .now, kind: .log, exercise: exercise, set: 0, reps: 13)])
+            UIApplication.shared.endBackgroundTask(time)
+        }
+    }
+    #endif
 
     func change(_ body: (inout RestSession) -> Void) {
         body(&session)
@@ -39,6 +56,15 @@ final class RestController {
         watch.send(session)
         scheduleHaptic()
         notifyPage()
+    }
+
+    func setWorkout(_ workout: Workout, applied: Set<UUID>) {
+        watch.setWorkout(workout, applied: applied)
+    }
+
+    func setHaptics(_ on: Bool) {
+        Settings.haptics = on
+        watch.send(session)
     }
 
     func finish() -> TimeInterval {
@@ -85,13 +111,24 @@ final class RestController {
             if let pausedAt = current.pausedAt { values["pausedAt"] = ms(pausedAt) }
             timer = values
         }
-        return [
+        var state: [String: Any] = [
             "timer": timer,
             "banked": session.banked,
             "haptics": Settings.haptics,
             "activityError": activity.problem ?? "",
             "watch": watch.status,
-            "receipts": watch.log.events.map { ["id": $0.id.uuidString, "at": ms($0.at)] as [String: Any] },
+            "pending": watch.journal.pending.map { event in
+                var values: [String: Any] = [
+                    "id": event.id.uuidString, "at": ms(event.at), "kind": event.kind.rawValue, "exercise": event.exercise,
+                ]
+                values["set"] = event.set
+                values["reps"] = event.reps
+                values["repsL"] = event.repsL
+                values["undoes"] = event.undoes?.uuidString
+                return values
+            },
         ]
+        state["lastWatchEvent"] = watch.journal.lastAt.map(ms)
+        return state
     }
 }

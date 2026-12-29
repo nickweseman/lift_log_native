@@ -121,6 +121,8 @@ public struct PhoneState: Codable, Hashable, Sendable {
     /// Watch events already included, newest first. The Watch drops these from its outbox.
     public var handled: [UUID]
     public var haptics: Bool
+    /// Messages can overtake each other; the Watch ignores one older than what it has.
+    public var sentAt = Date.distantPast
 
     public init(workout: Workout = Workout(), rest: RestSession = RestSession(), handled: [UUID] = [], haptics: Bool = true) {
         self.workout = workout

@@ -19,12 +19,15 @@ const check = (name, actual, expected) => {
 
 const widget = path.join(app, 'PlugIns/LiftLogWidget.appex');
 const watch = path.join(app, 'Watch/LiftLogWatch.app');
+const complication = path.join(watch, 'PlugIns/LiftLogComplication.appex');
+check('watch extensions', readdirSync(path.join(watch, 'PlugIns')), ['LiftLogComplication.appex']);
 check('phone extensions', readdirSync(path.join(app, 'PlugIns')), ['LiftLogWidget.appex']);
 check('watch apps', readdirSync(path.join(app, 'Watch')), ['LiftLogWatch.app']);
 for (const [name, bundle, id] of [
   ['phone', app, 'com.nickweseman.liftlog'],
   ['widget', widget, 'com.nickweseman.liftlog.widget'],
   ['watch', watch, 'com.nickweseman.liftlog.watchkitapp'],
+  ['complication', complication, 'com.nickweseman.liftlog.watchkitapp.widget'],
 ]) {
   const info = plist(bundle);
   check(`${name} bundle ID`, info.CFBundleIdentifier, id);
@@ -35,10 +38,12 @@ for (const [name, bundle, id] of [
   console.log(`      ${name} architectures: ${archs}, ${(statSync(executable).size / 1e6).toFixed(1)} MB`);
 }
 check('watch belongs to phone app', plist(watch).WKCompanionAppBundleIdentifier, 'com.nickweseman.liftlog');
+check('watch may run during a rest', plist(watch).WKBackgroundModes, ['physical-therapy']);
 check('Live Activities on', plist(app).NSSupportsLiveActivities, true);
 check('build marker', plist(app).LiftLogBuild, process.argv[3]);
-check('widget type', plist(widget).NSExtension.NSExtensionPointIdentifier, 'com.apple.widgetkit-extension');
-for (const file of ['public/index.html', 'public/native/native-ui.js', 'public/js/store.js', 'capacitor.config.json'])
+for (const [name, bundle] of [['widget', widget], ['complication', complication]])
+  check(`${name} type`, plist(bundle).NSExtension.NSExtensionPointIdentifier, 'com.apple.widgetkit-extension');
+for (const file of ['public/index.html', 'public/native/native-ui.js', 'public/native/watch-sync.js', 'public/js/store.js', 'capacitor.config.json'])
   check(file, existsSync(path.join(app, file)), true);
 check('no preview plugin', existsSync(path.join(app, 'public/native/preview-plugin.js')), false);
 check('no provisioning profile', existsSync(path.join(app, 'embedded.mobileprovision')), false);

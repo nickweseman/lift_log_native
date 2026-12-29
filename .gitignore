@@ -14,3 +14,5 @@ data/
 .claude/
 .idea/
 .DS_Store
+ios/Complication/Info.plist
+*.entitlements

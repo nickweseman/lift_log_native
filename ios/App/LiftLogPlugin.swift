@@ -9,7 +9,7 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
     let jsName = "LiftLogNative"
     let pluginMethods: [CAPPluginMethod] = [
         "getState", "startRest", "undoRest", "togglePause", "extend", "stop", "finishSession",
-        "setHaptics", "setServer", "setCode", "sync", "shareFile",
+        "setWorkout", "setHaptics", "setServer", "setCode", "sync", "shareFile",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     override func load() {
@@ -58,10 +58,28 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
         }
     }
 
+    private struct WorkoutMessage: Decodable {
+        var workout: Workout
+        /// Watch events already saved into it.
+        var applied: [UUID]
+    }
+
+    @objc func setWorkout(_ call: CAPPluginCall) {
+        let message: WorkoutMessage
+        do {
+            let values = ["workout": call.getObject("workout") ?? [:], "applied": call.getArray("applied") ?? []] as [String: Any]
+            message = try JSONDecoder().decode(WorkoutMessage.self, from: JSONSerialization.data(withJSONObject: values))
+        } catch { return call.reject("The Watch could not be updated: \(error)") }
+        onMain {
+            RestController.shared.setWorkout(message.workout, applied: Set(message.applied))
+            call.resolve(RestController.shared.webState)
+        }
+    }
+
     @objc func setHaptics(_ call: CAPPluginCall) {
         let on = call.getBool("on") ?? true
         onMain {
-            Settings.haptics = on
+            RestController.shared.setHaptics(on)
             call.resolve(RestController.shared.webState)
         }
     }

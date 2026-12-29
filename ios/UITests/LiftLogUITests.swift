@@ -8,10 +8,12 @@ final class LiftLogUITests: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = false
+        executionTimeAllowance = 150
         app.launchEnvironment = [
             "LIFTLOG_TEST_SERVER": "http://127.0.0.1:8790",
             "LIFTLOG_TEST_CODE": "test-only-sync-code-0001",
         ]
+        if name.contains("Watch") { app.launchEnvironment["LIFTLOG_TEST_WATCH_LOG"] = "t2" }
         app.launch()
     }
 
@@ -51,6 +53,20 @@ final class LiftLogUITests: XCTestCase {
         }
         XCTAssertTrue(text.contains("\"logged\":true"), "The set did not reach the backend")
         shot("03-set-logged")
+    }
+
+    /// The event is made up inside the app (RestController.logFromWatchForTest), 12 seconds after launch.
+    func testWatchSetIsSavedWhileThePhoneAppIsInTheBackground() async throws {
+        XCTAssertTrue(app.webViews.buttons["Settings"].waitForExistence(timeout: 30))
+        XCUIDevice.shared.press(.home)
+        var text = ""
+        for _ in 0..<30 where !text.contains("\"reps\":13") {
+            try await Task.sleep(for: .seconds(1))
+            text = try await cloud()
+        }
+        XCTAssertNotEqual(app.state, .runningForeground)
+        XCTAssertTrue(text.contains("\"reps\":13"), "The Watch set did not reach the backend from the background")
+        shot("20-watch-set-in-background")
     }
 
     func testLiveActivityFlipsAtZeroInBackground() async throws {

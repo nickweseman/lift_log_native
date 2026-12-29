@@ -25,8 +25,14 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
 }
 
 private struct WebScreen: UIViewControllerRepresentable {
-    func makeUIViewController(context: Context) -> BridgeViewController { BridgeViewController() }
+    func makeUIViewController(context: Context) -> BridgeViewController { PageHost.controller }
     func updateUIViewController(_ controller: BridgeViewController, context: Context) {}
+}
+
+/// One web page for the life of the app, so it can also run with no screen (see WatchLink.receive).
+@MainActor
+enum PageHost {
+    static let controller = BridgeViewController()
 }
 
 final class BridgeViewController: CAPBridgeViewController {
