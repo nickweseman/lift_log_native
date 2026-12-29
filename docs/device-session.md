@@ -49,7 +49,7 @@ SideStore also takes one of the three app slots on the phone.
 | 5 | Keep watching the island as it reaches zero | Turns red and counts up within 2 seconds | A5 |
 | 6 | Lock the phone. Compare the Lock Screen and the Watch | Same time, within 2 seconds | A3, A4, C3 |
 | 7 | Keep using other apps until overtime passes 3:00, comparing with a clock | Still right | A6 |
-| 8 | Hold the island to expand it: **Pause**, **Resume**, **+30s** | Freezes, continues, then counts down from 30 again | B4 |
+| 8 | Hold the island to expand it: pause, play, **+30s** | Freezes, continues, then counts down from 30 again | B4 |
 | 9 | Watch: hold the watch face → Edit → add the **Lift Log** complication | Shows the rest or the exercise, not only the name "Lift Log" | |
 | 10 | WatchBridge: **App IDs** | Screenshot of the list and the "available" count | A8 |
 
@@ -69,6 +69,22 @@ Keep the web app closed on other devices during the workout: whichever saves las
 | 18 | Do the rest of the workout from the Watch only | Every set on the Watch | C5 |
 | 19 | Phone: open Lift Log, compare the sets, then **Save & finish this session** | All sets there; "Rest overtime in your latest workout" shows a total | C5, B5 |
 | 20 | Open the web app | The same workout, with the same weights and reps | B1, C1 |
+
+## Part 3: the mirrored surfaces (5 minutes, any time)
+
+Works with either build. With the native Watch app installed, tapping the Smart Stack card itself may open that app.
+Allow notifications when Lift Log asks, at the first rest.
+
+| # | Do this | Expect | Criterion |
+| --- | --- | --- | --- |
+| 21 | Phone: open an exercise, check off a warm-up, lock the phone. Look at the Lock Screen | Time, −, +, **Log 8**, pause, **+30s** | F2 |
+| 22 | Lock Screen: tap **+**, then **Log** | The number goes up; then the rest restarts. In the app, that set is logged with that number | F2 |
+| 23 | Watch: turn the crown up to the Smart Stack | Lift Log card: big time, exercise, − ✓ + and pause | F1 |
+| 24 | Watch: tap ✓ on the card | The set is logged and the rest restarts, or say what happens instead | F1, F2 |
+| 25 | Let a rest reach zero with the phone locked | Notification on the Watch with **Log set** and **+30s**. Did it tap, and did it make a sound? | F3 |
+| 26 | Tap **Log set** on the notification | Set logged, rest restarted | F3 |
+| 27 | Shortcuts app: run Lift Log's **Log set**, then **Start rest timer** | "Logged …", then a running rest | F4 |
+| 28 | Put one of them on a Watch face (`docs/sidestore.md`, last section) and tap it | The same | F4 |
 
 ## Report back
 
