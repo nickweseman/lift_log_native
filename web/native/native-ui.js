@@ -2,7 +2,7 @@
 // Loaded after the web app's screens and before main.js (which draws the first screen).
 // A marker missing after `npm run web:sync` fails tests/native-ui.test.mjs.
 
-let native = { timer: null, banked: 0, haptics: true, watch: {}, receipts: [], ...nativeBoot.state };
+let native = { timer: null, banked: 0, haptics: true, watch: {}, pending: [], ...nativeBoot.state };
 
 function addBefore(html, marker, addition) {
   const at = html.indexOf(marker);
@@ -70,6 +70,7 @@ toggle = function (id, i) {
   webToggle(id, i);
   const after = !!sets(id)[i]?.logged;
   if (before === after) return;
+  noteLogged(id, i);
   const e = ex(id),
     key = `set:${id}:${i}`;
   if (after) {
@@ -109,6 +110,7 @@ function restSettingsBlock(e) {
 function changeRest(id, direction) {
   const next = restTarget(ex(id)) + direction * REST_STEP;
   setExercisePref(id, { rest: Math.min(REST_MAX, Math.max(REST_MIN, next)) });
+  publishWorkout();
   render();
 }
 
@@ -166,7 +168,7 @@ historyView = function () {
 
 function nativeStatusHtml() {
   const w = native.watch || {},
-    receipts = native.receipts || [];
+    waiting = (native.pending || []).length;
   const watch = !w.paired
     ? 'No Watch paired'
     : !w.installed
@@ -174,7 +176,7 @@ function nativeStatusHtml() {
       : w.reachable
         ? 'Watch app open and connected'
         : 'Watch app installed, not open';
-  return `<div class="tiny">Watch</div><b>${watch}</b><div class="tiny" id="watchReceipt">${receipts.length ? `Watch test received ${esc(new Date(receipts[0].at).toLocaleTimeString())} · ${receipts.length} total` : 'No Watch test received yet'}</div>${native.activityError ? `<p class="tiny sizewarn">Live Activity: ${esc(native.activityError)}</p>` : ''}`;
+  return `<div class="tiny">Watch</div><b>${watch}</b><div class="tiny" id="watchReceipt">${native.lastWatchEvent ? `Last tap received ${esc(new Date(native.lastWatchEvent).toLocaleTimeString())}` : 'Nothing received from the Watch yet'}${waiting ? ` · ${waiting} waiting to be saved` : ''}</div>${native.activityError ? `<p class="tiny sizewarn">Live Activity: ${esc(native.activityError)}</p>` : ''}`;
 }
 
 const webSettings = settings;
@@ -219,7 +221,7 @@ exportJSON = function () {
 
 // ---- Startup ----
 
-nativePlugin?.addListener('state', nativeUpdate);
+nativePlugin?.addListener('state', (next) => nativeUpdate(next)); // watch-sync.js extends nativeUpdate
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) nativeCall('getState').then(nativeUpdate, () => {});
 });

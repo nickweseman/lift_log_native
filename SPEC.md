@@ -327,3 +327,21 @@ costs/steps in advance so Nick's decision is one tap.
   current major versions without further verification asks.
 - Repo name: lift_log_native.
 - Remaining Nick input: go-ahead to build. Nothing else.
+
+## Revision 4 (2026-12-29): no phase gates
+
+- Nick's USB data connection is blocked, so nothing can be installed yet. Phases no longer wait for each other or
+  for sign-off: the whole app is built now, including the Watch logger and complication.
+- The acceptance criteria stay, as one device checklist for when USB works (`docs/device-session.md`).
+- Everything that can be checked without hardware is checked first and reported PASS/FAIL/UNVERIFIED with evidence.
+
+## Revision 5 (2026-12-29): phone-only fallback with Watch surfaces mirrored by iOS
+
+Built next to the native Watch app, which does not change. Replaces "SideStore not involved" and "Live Activity
+content: exercise name + countdown/overtime only".
+
+- Live Activity: a layout for the Watch's Smart Stack, and buttons (Log set with the planned reps, Reps -/+,
+  Pause, +30s) that work without opening the app. Log set is the same idempotent event as a Watch tap.
+- A notification at zero with Log set and +30s. Overtime keeps counting regardless.
+- Shortcuts actions "Log set" and "Start rest timer".
+- A phone-only IPA (same code and bundle ID, no Watch app) for SideStore, which can refresh itself on the phone.

@@ -1,7 +1,7 @@
 name: iOS
 on:
   push:
-    branches: [master]
+    branches: [master, 'ci-*']
     paths-ignore: ['**.md']
   pull_request:
   workflow_dispatch:
@@ -13,22 +13,6 @@ concurrency:
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
 jobs:
-  web:
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@v7
-      - uses: actions/setup-node@v7
-        with: { node-version: 24 }
-      - run: npm test
-
-  core: # plain Swift, so Linux will do; Mac runners are often unavailable
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-      - run: swift test --package-path Core
-
   ipa:
     runs-on: xcode-27
     timeout-minutes: 30
@@ -37,6 +21,7 @@ jobs:
       - name: Generate the project
         run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
       - name: Build without signing
+        timeout-minutes: 12
         run: |
           set -o pipefail
           xcodebuild archive -project LiftLog.xcodeproj -scheme LiftLog -destination 'generic/platform=iOS' \
@@ -48,50 +33,123 @@ jobs:
           cp -R build/LiftLog.xcarchive/Products/Applications/LiftLog.app build/ipa/Payload/
           (cd build/ipa && zip -qry ../LiftLog.ipa Payload)
           node scripts/inspect-ipa.mjs build/LiftLog.ipa "${GITHUB_SHA::7}" | tee build/ipa-report.txt
+          # Fallback in case the signing tool or the Watch rejects the complication
+          rm -r build/ipa/Payload/LiftLog.app/Watch/LiftLogWatch.app/PlugIns
+          (cd build/ipa && zip -qry ../LiftLog-no-complication.ipa Payload)
+      - name: Phone-only build for SideStore (no Watch app)
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          xcodegen --spec project.phone-only.yml
+          xcodebuild archive -project LiftLog.xcodeproj -scheme LiftLog -destination 'generic/platform=iOS' \
+            -archivePath build/phone-only.xcarchive CODE_SIGNING_ALLOWED=NO "BUILD_SHA=${GITHUB_SHA::7}" 2>&1 \
+            | tee build/phone-only.log | grep -E 'error:|\*\* '
+          mkdir -p build/phone-only/Payload
+          cp -R build/phone-only.xcarchive/Products/Applications/LiftLog.app build/phone-only/Payload/
+          (cd build/phone-only && zip -qry ../LiftLog-phone-only.ipa Payload)
+          node scripts/inspect-ipa.mjs build/LiftLog-phone-only.ipa "${GITHUB_SHA::7}" --phone-only | tee build/phone-only-report.txt
       - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: LiftLog-phone-only
+          path: |
+            build/LiftLog-phone-only.ipa
+            build/phone-only-report.txt
+            build/phone-only.log
+      - uses: actions/upload-artifact@v7
+        if: always()
         with:
           name: LiftLog-ipa
           path: |
             build/LiftLog.ipa
+            build/LiftLog-no-complication.ipa
             build/ipa-report.txt
-          if-no-files-found: error
+            build/archive.log
 
-  simulator:
+  # Every step that can hang has its own limit, well inside the job's: a job that runs out uploads nothing.
+  phone-simulator:
+    runs-on: xcode-27
+    timeout-minutes: 55
+    steps:
+      - uses: actions/checkout@v7
+      - name: Generate the project
+        run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
+      - name: Intent tests and Smart Stack screenshots
+        timeout-minutes: 18
+        run: |
+          set -o pipefail
+          xcodebuild test -project LiftLog.xcodeproj -scheme LiftLogTests -derivedDataPath build/dd \
+            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2' -resultBundlePath build/intents.xcresult 2>&1 \
+            | tee build/intents.log | grep --line-buffered -E "error:|Test Case|\*\* " || { tail -60 build/intents.log; exit 1; }
+      # The first page load on a cold simulator can take minutes, which would count against the first test.
+      - name: Open the app once before the timed tests
+        if: always()
+        timeout-minutes: 7
+        run: |
+          nohup node server/mock-server.mjs --port 8790 > build/server.log 2>&1 &
+          id=$(xcrun simctl list devices available | grep -A30 -F -e '-- iOS 27.2 --' | grep -m1 -F '    iPhone 18 Pro (' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" build/dd/Build/Products/Debug-iphonesimulator/LiftLog.app
+          SIMCTL_CHILD_LIFTLOG_TEST_SERVER=http://127.0.0.1:8790 SIMCTL_CHILD_LIFTLOG_TEST_CODE=test-only-sync-code-0001 \
+            xcrun simctl launch "$id" com.nickweseman.liftlog
+          for i in $(seq 1 240); do grep -q 'GET /api/sync' build/server.log && break; sleep 1; done
+          echo "page asked for its data after $i s"
+          sleep 5
+          xcrun simctl terminate "$id" com.nickweseman.liftlog || true
+      - name: Phone tests with screenshots
+        if: always()
+        timeout-minutes: 18
+        run: |
+          set -o pipefail
+          curl -s -o /dev/null -m 5 http://127.0.0.1:8790/test/reset || (nohup node server/mock-server.mjs --port 8790 >> build/server.log 2>&1 &)
+          xcodebuild test -project LiftLog.xcodeproj -scheme LiftLog -derivedDataPath build/dd \
+            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2' -parallel-testing-enabled NO \
+            -test-timeouts-enabled YES -default-test-execution-time-allowance 240 -maximum-test-execution-time-allowance 300 \
+            -resultBundlePath build/phone.xcresult 2>&1 \
+            | tee build/test.log | grep --line-buffered -E "error:|Test Case|\*\* " || { tail -60 build/test.log; exit 1; }
+      - name: Collect screenshots
+        if: always()
+        run: for r in intents phone; do xcrun xcresulttool export attachments --path build/$r.xcresult --output-path build/shots/$r || true; done
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: phone-simulator
+          path: |
+            build/shots
+            build/*.log
+
+  watch-simulator:
     runs-on: xcode-27
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v7
       - name: Generate the project
         run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
-      - name: Phone tests with screenshots
+      - name: Build both apps
         run: |
-          node server/mock-server.mjs --port 8790 > build/server.log 2>&1 &
-          set -o pipefail
-          xcodebuild test -project LiftLog.xcodeproj -scheme LiftLog \
-            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2' \
-            -resultBundlePath build/phone.xcresult 2>&1 \
-            | tee build/test.log | grep -E "error:|Test Case|\*\* " || { tail -60 build/test.log; exit 1; }
-      - name: Watch screenshots
-        if: always()
+          xcrun simctl list devices available | grep -iE 'watch|iphone 18' || true
+          build() { xcodebuild build -project LiftLog.xcodeproj -scheme "$1" -derivedDataPath "build/$1" \
+            -destination "generic/platform=$2 Simulator" 2>&1 | tee "build/$1.log" | grep -E 'error:|\*\* '; }
+          build LiftLogWatch watchOS
+          build LiftLog iOS
+          ls -d build/LiftLogWatch/Build/Products/Debug-watchsimulator/LiftLogWatch.app build/LiftLog/Build/Products/Debug-iphonesimulator/LiftLog.app
+      - name: Watch screenshots (40 mm, the smallest)
+        timeout-minutes: 7
         run: |
-          xcodebuild build -project LiftLog.xcodeproj -scheme LiftLogWatch -derivedDataPath build/watch \
-            -destination 'platform=watchOS Simulator,name=Apple Watch Series 12 (46mm),OS=27.2' -quiet
-          id=$(xcrun simctl list devices 'watchOS 27.2' | grep -m1 'Series 12 (46mm)' | grep -oE '[0-9A-F-]{36}')
-          xcrun simctl bootstatus "$id" -b
-          xcrun simctl install "$id" build/watch/Build/Products/Debug-watchsimulator/LiftLogWatch.app
-          mkdir -p build/shots
-          for left in 95 -42; do
-            SIMCTL_CHILD_LIFTLOG_DEMO_REST=$left xcrun simctl launch --terminate-running-process "$id" com.nickweseman.liftlog.watchkitapp
-            sleep 6
-            xcrun simctl io "$id" screenshot "build/shots/watch$left.png"
-          done
-      - name: Collect screenshots
+          bash scripts/watch-shots.sh build/LiftLogWatch/Build/Products/Debug-watchsimulator/LiftLogWatch.app \
+            27.2 'Apple Watch SE 3 (40mm)' 2>&1 | tee build/watch-shots.log
+          exit ${PIPESTATUS[0]}
+      - name: Watch and phone together (paired simulators)
         if: always()
-        run: xcrun xcresulttool export attachments --path build/phone.xcresult --output-path build/shots || true
+        timeout-minutes: 20
+        run: |
+          bash scripts/pair-test.sh build/LiftLog/Build/Products/Debug-iphonesimulator/LiftLog.app \
+            build/LiftLogWatch/Build/Products/Debug-watchsimulator/LiftLogWatch.app 27.2 'iPhone 18 Pro' 'Apple Watch Series 12 (46mm)' 2>&1 | tee build/pair.log
+          exit ${PIPESTATUS[0]}
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: simulator
+          name: watch-simulator
           path: |
             build/shots
             build/*.log

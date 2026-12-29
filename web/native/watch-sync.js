@@ -1,0 +1,176 @@
+// The Watch side of the page. Loaded after native-ui.js.
+// - publishWorkout(): sends today's workout to Swift, which passes it to the Watch.
+// - drainWatch(): saves sets logged on the Watch into the workout data. Swift keeps each event until this
+//   page confirms it, so nothing is lost while the page is asleep. Each event is applied once, by id.
+// Rules match Workout.apply() in Core/Sources/LiftLogCore/Workout.swift, which shows the change on the Watch
+// and starts the rest at once, before this page runs.
+
+const TODAY_KEY = 'liftlog-native:today';
+const APPLIED_KEY = 'liftlog-native:watch-applied';
+const APPLIED_KEPT = 200;
+const FRESH_MS = 60000;
+
+// {session, current, logged: [{exercise, set, event}]}: starts over when the workout is finished.
+function todayRecord() {
+  const saved = readNative(TODAY_KEY);
+  const record =
+    saved.session === state.session.date && Array.isArray(saved.logged)
+      ? saved
+      : { session: state.session.date, current: null, logged: [] };
+  record.logged = record.logged.filter((l) => state.session.sets[l.exercise]?.[l.set]?.logged);
+  return record;
+}
+
+function setCurrentExercise(id) {
+  writeNative(TODAY_KEY, { ...todayRecord(), current: id });
+}
+
+// Call after the row changed. Remembers the order sets were logged in, for the Watch's Undo.
+function noteLogged(id, i, event) {
+  const record = todayRecord();
+  record.logged = record.logged.filter((l) => l.exercise !== id || l.set !== i);
+  if (state.session.sets[id]?.[i]?.logged) record.logged.push({ exercise: id, set: i, ...(event ? { event } : {}) });
+  writeNative(TODAY_KEY, { ...record, current: id });
+}
+
+// sets() adds default rows to the session. Take them out again, or looking at them here would upload them.
+function peekSets(id) {
+  const had = state.session.sets[id] !== undefined;
+  const rows = sets(id);
+  if (!had) delete state.session.sets[id];
+  return rows;
+}
+
+function weightText(e, row) {
+  if (plateLoaded(e)) return plateLabel(row) + ' / side';
+  const w = Number(row.weight) || 0;
+  if (assisted(e)) return `${w} lb assist`;
+  return w ? `${w} lb` : '';
+}
+
+function workoutForWatch() {
+  const record = todayRecord();
+  return {
+    category: state.category || undefined,
+    current: ex(record.current) && !ex(record.current).archived ? record.current : undefined,
+    logged: record.logged,
+    exercises: sortExercises(state.exercises.filter((e) => !e.archived)).map((e) => ({
+      id: e.id,
+      name: fullName(e),
+      groups: groups(e),
+      restSeconds: restTarget(e),
+      sets: peekSets(e.id).map((r) => ({
+        weight: weightText(e, r),
+        reps: Math.round(Number(r.reps) || 0),
+        ...(repsRL(e) ? { repsL: Math.round(Number(r.repsL ?? r.reps) || 0) } : {}),
+        logged: r.logged === true,
+      })),
+    })),
+  };
+}
+
+let publishQueued = false,
+  published = '';
+function publishWorkout() {
+  if (publishQueued || !nativePlugin) return;
+  publishQueued = true;
+  Promise.resolve().then(() => {
+    publishQueued = false;
+    const message = { workout: workoutForWatch(), applied: Object.keys(readNative(APPLIED_KEY)) };
+    const text = JSON.stringify(message);
+    if (text === published) return;
+    published = text;
+    nativeCall('setWorkout', message).then(nativeUpdate, (e) => {
+      published = '';
+      console.error(e);
+    });
+  });
+}
+
+// Returns the row used, or null when there was nothing to change.
+function applyWatchEvent(event, applied) {
+  const e = ex(event.exercise);
+  if (!e) {
+    if (event.kind === 'log') toast('A set from the Watch was not saved: its exercise was deleted');
+    return null;
+  }
+  if (event.kind === 'pick') {
+    setCurrentExercise(e.id);
+    return null;
+  }
+  const rows = sets(e.id);
+  let i;
+  if (event.kind === 'undo') {
+    i = applied[event.undoes] ?? event.set;
+    if (!rows[i]?.logged) return null;
+  } else {
+    i = rows[event.set] && !rows[event.set].logged ? event.set : rows.findIndex((r) => !r.logged);
+    if (i < 0) {
+      addSet(e.id);
+      i = rows.length - 1;
+    }
+    rows[i].reps = event.reps ?? rows[i].reps;
+    if (repsRL(e)) rows[i].repsL = event.repsL ?? rows[i].repsL;
+    state.category ||= groups(e).find((c) => CATS.includes(c)) || null;
+    claimFirst(e);
+  }
+  webToggle(e.id, i); // the web app's own code: saves, uploads, checks for records
+  noteLogged(e.id, i, event.kind === 'log' ? event.id : null);
+  return i;
+}
+
+let draining = false;
+async function drainWatch() {
+  const waiting = () => {
+    const applied = readNative(APPLIED_KEY);
+    return (native.pending || []).filter((event) => !(event.id in applied));
+  };
+  if (draining || !waiting().length) return;
+  draining = true;
+  try {
+    // Saving uploads the whole database. Get the newest copy first, or a workout saved in the web app since
+    // this page last ran would be overwritten.
+    if ((!dirty || needsPull) && !(lastSyncAt && Date.now() - lastSyncAt < FRESH_MS)) {
+      const before = lastSyncAt;
+      await pull(true);
+      // Offline in the background: leave the events with Swift until there is a connection or the app opens.
+      if (lastSyncAt === before && document.hidden) return;
+    }
+    const applied = readNative(APPLIED_KEY);
+    for (const event of waiting()) applied[event.id] = applyWatchEvent(event, applied) ?? -1;
+    writeNative(APPLIED_KEY, Object.fromEntries(Object.entries(applied).slice(-APPLIED_KEPT)));
+    if (dirty) push(); // now, not after the usual delay: iOS may suspend the page
+    publishWorkout();
+  } finally {
+    draining = false;
+  }
+}
+
+const watchUpdate = nativeUpdate;
+nativeUpdate = function (next) {
+  watchUpdate(next);
+  drainWatch();
+};
+
+// Every change to the workout data goes through one of these.
+const webSave = save;
+save = function () {
+  webSave();
+  publishWorkout();
+};
+
+const webRenderStatus = renderStatus;
+renderStatus = function () {
+  webRenderStatus();
+  publishWorkout();
+};
+
+const webOpenEx = openEx;
+openEx = function (id) {
+  webOpenEx(id);
+  setCurrentExercise(id);
+  publishWorkout();
+};
+
+window.addEventListener('online', () => drainWatch());
+setTimeout(drainWatch, 0); // after main.js has loaded

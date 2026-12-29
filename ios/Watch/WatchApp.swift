@@ -1,112 +1,99 @@
 import LiftLogCore
 import SwiftUI
-import WatchConnectivity
 import WatchKit
 
 @main
 struct LiftLogWatchApp: App {
-    @StateObject private var phone = PhoneLink()
+    @WKApplicationDelegateAdaptor(WatchDelegate.self) private var delegate
+    @StateObject private var phone = PhoneLink.shared
 
     var body: some Scene {
-        WindowGroup { RestScreen().environmentObject(phone) }
+        WindowGroup {
+            Group {
+                #if DEBUG
+                if ProcessInfo.processInfo.environment["LIFTLOG_DEMO"] == "complication" { ComplicationGallery() } else { MainScreen() }
+                #else
+                MainScreen()
+                #endif
+            }
+            .environmentObject(phone)
+        }
     }
 }
 
-struct RestScreen: View {
+final class WatchDelegate: NSObject, WKApplicationDelegate {
+    func applicationDidFinishLaunching() { PhoneLink.shared.activate() }
+    func applicationDidBecomeActive() { PhoneLink.shared.becameActive() }
+
+    /// iOS wakes the app here when the phone sent something, so the complication stays current.
+    func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
+        for task in backgroundTasks {
+            Task { @MainActor in
+                if task is WKWatchConnectivityRefreshBackgroundTask { try? await Task.sleep(for: .seconds(2)) }
+                task.setTaskCompletedWithSnapshot(false)
+            }
+        }
+    }
+}
+
+struct MainScreen: View {
     @EnvironmentObject private var phone: PhoneLink
+    @State private var picking = false
 
     var body: some View {
-        VStack(spacing: 6) {
-            if let timer = phone.session.current {
-                Text(timer.label).font(.headline).lineLimit(1)
-                TimelineView(.periodic(from: timer.endsAt, by: 1)) { context in
-                    let over = timer.isOver(at: context.date)
-                    VStack(spacing: 2) {
-                        Text(over ? "+" + clockText(timer.overtime(at: context.date))
-                            : clockText(timer.remaining(at: context.date).rounded(.up)))
-                            .font(.system(size: 46, weight: .bold))
-                            .monospacedDigit()
-                            .minimumScaleFactor(0.5)
-                            .foregroundStyle(over ? .red : .green)
-                            .accessibilityIdentifier("time")
-                        Text(timer.pausedAt == nil
-                            ? "Session overtime \(clockText(phone.session.totalOvertime(at: context.date)))" : "Paused")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
+        if let exercise = phone.state.workout.currentExercise {
+            SetLogger(exercise: exercise) { picking = true }
+                .sheet(isPresented: $picking) { ExercisePicker { picking = false } }
+        } else if phone.state.workout.exercises.isEmpty {
+            VStack(spacing: 8) {
+                Image(systemName: "iphone").font(.title2)
+                Text("Open Lift Log on your iPhone").multilineTextAlignment(.center)
+            }
+            .foregroundStyle(.secondary)
+        } else {
+            ExercisePicker {}
+        }
+    }
+}
+
+struct ExercisePicker: View {
+    @EnvironmentObject private var phone: PhoneLink
+    let done: () -> Void
+
+    private struct Group { var title: String, exercises: [Workout.Exercise] }
+
+    /// Today's body-part group first. An exercise in several groups is listed once.
+    private var sections: [Group] {
+        let workout = phone.state.workout
+        var titles = workout.category.map { [$0] } ?? []
+        for title in workout.exercises.compactMap(\.groups.first) where !titles.contains(title) { titles.append(title) }
+        var used = Set<String>()
+        return titles.map { title in
+            Group(title: title, exercises: workout.exercises.filter { $0.groups.contains(title) && used.insert($0.id).inserted })
+        }.filter { !$0.exercises.isEmpty }
+    }
+
+    var body: some View {
+        List {
+            ForEach(sections, id: \.title) { section in
+                Section(section.title) {
+                    ForEach(section.exercises) { exercise in
+                        Button {
+                            phone.pick(exercise)
+                            done()
+                        } label: {
+                            HStack {
+                                Text(exercise.name).lineLimit(2)
+                                Spacer()
+                                if exercise.loggedCount > 0 {
+                                    Text("\(exercise.loggedCount)").foregroundStyle(.green)
+                                        .accessibilityLabel("\(exercise.loggedCount) done")
+                                }
+                            }
+                        }
                     }
                 }
-            } else {
-                Text("No rest running").foregroundStyle(.secondary)
             }
-            Button("Log Set (test)") { phone.sendTest() }
-                .tint(.green)
-            Text(phone.status).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
         }
     }
-}
-
-/// Phase 0: shows the phone's timer and sends a test event. The timer belongs to the phone.
-@MainActor
-final class PhoneLink: NSObject, ObservableObject {
-    @Published private(set) var session = RestSession()
-    @Published private(set) var status = "Connecting…"
-
-    override init() {
-        super.init()
-        #if DEBUG
-        // Simulator screenshots: `demoRest` is the seconds left on a made-up rest (negative = overtime).
-        if let text = ProcessInfo.processInfo.environment["LIFTLOG_DEMO_REST"], let left = TimeInterval(text) {
-            session.start(key: "demo", label: "Test row", kind: .working, seconds: left, at: .now)
-            status = "Demo"
-            return
-        }
-        #endif
-        WCSession.default.delegate = self
-        WCSession.default.activate()
-    }
-
-    func sendTest() {
-        guard let data = WatchMessage.encode(WatchEvent(at: .now)) else { return }
-        let message = [WatchMessage.eventKey: data]
-        status = "Sending…"
-        WKInterfaceDevice.current().play(.click)
-        // Sending wakes the phone app if needed. If it fails, the system queues and retries it; the event's
-        // id stops a double count when both arrive.
-        WCSession.default.sendMessage(message, replyHandler: { [weak self] reply in
-            let acknowledged = reply[WatchMessage.ackKey] != nil
-            Task { @MainActor in self?.status = acknowledged ? "Phone got it ✓" : "Phone did not understand" }
-        }, errorHandler: { [weak self] _ in
-            WCSession.default.transferUserInfo([WatchMessage.eventKey: data])
-            Task { @MainActor in self?.status = "Queued for the phone" }
-        })
-    }
-
-    private func requestState() {
-        WCSession.default.sendMessage([WatchMessage.requestKey: "state"], replyHandler: { [weak self] reply in
-            self?.receive(reply)
-        }, errorHandler: { _ in })
-    }
-
-    nonisolated private func receive(_ message: [String: Any]) {
-        guard let next = WatchMessage.decode(RestSession.self, from: message[WatchMessage.sessionKey]) else { return }
-        Task { @MainActor in
-            session = next
-            if status == "Connecting…" { status = "Connected" }
-        }
-    }
-}
-
-extension PhoneLink: WCSessionDelegate {
-    nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
-        receive(session.receivedApplicationContext)
-        Task { @MainActor in requestState() }
-    }
-
-    nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-        guard session.isReachable else { return }
-        Task { @MainActor in requestState() }
-    }
-
-    nonisolated func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) { receive(context) }
-    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) { receive(message) }
 }

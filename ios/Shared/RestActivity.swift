@@ -9,14 +9,21 @@ struct RestActivityAttributes: ActivityAttributes {
         var timer: RestTimer
         /// Overtime of earlier rests this workout, in seconds.
         var banked: TimeInterval
+        /// What "Log set" would log; nil hides the logging buttons.
+        var next: NextSet?
     }
 }
 
-/// Buttons on the Live Activity. iOS runs these in the app's process, where the handler is set.
+/// Buttons on the Live Activity. iOS runs these in the app's process, where RestController sets the handlers.
 @MainActor
 enum RestCommands {
-    static var togglePause: () -> Void = {}
-    static var extend: () -> Void = {}
+    static var togglePause: @MainActor () -> Void = {}
+    static var extend: @MainActor () -> Void = {}
+    /// Exercise and set the button was showing, so a repeated tap logs nothing.
+    static var log: @MainActor (String, Int) -> Void = { _, _ in }
+    static var adjust: @MainActor (Int) -> Void = { _ in }
+    /// Waits until the Live Activity shows the change; iOS may suspend the app right after.
+    static var settle: @MainActor () async -> Void = {}
 }
 
 struct TogglePauseIntent: LiveActivityIntent {
@@ -24,7 +31,8 @@ struct TogglePauseIntent: LiveActivityIntent {
     static let isDiscoverable = false
 
     func perform() async throws -> some IntentResult {
-        await MainActor.run { RestCommands.togglePause() }
+        await RestCommands.togglePause()
+        await RestCommands.settle()
         return .result()
     }
 }
@@ -34,7 +42,44 @@ struct ExtendRestIntent: LiveActivityIntent {
     static let isDiscoverable = false
 
     func perform() async throws -> some IntentResult {
-        await MainActor.run { RestCommands.extend() }
+        await RestCommands.extend()
+        await RestCommands.settle()
+        return .result()
+    }
+}
+
+struct LogSetIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Log this set"
+    static let isDiscoverable = false
+
+    @Parameter(title: "Exercise") var exercise: String
+    @Parameter(title: "Set") var set: Int
+
+    init() {}
+    init(_ next: NextSet) {
+        exercise = next.exercise
+        set = next.set
+    }
+
+    func perform() async throws -> some IntentResult {
+        await RestCommands.log(exercise, set)
+        await RestCommands.settle()
+        return .result()
+    }
+}
+
+struct AdjustRepsIntent: LiveActivityIntent {
+    static let title: LocalizedStringResource = "Change reps"
+    static let isDiscoverable = false
+
+    @Parameter(title: "Change") var change: Int
+
+    init() {}
+    init(_ change: Int) { self.change = change }
+
+    func perform() async throws -> some IntentResult {
+        await RestCommands.adjust(change)
+        await RestCommands.settle()
         return .result()
     }
 }

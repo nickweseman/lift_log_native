@@ -8,10 +8,14 @@ final class LiftLogUITests: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = false
+        executionTimeAllowance = 240
+        app.terminate() // or it could still save into the fresh data
+        _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8790/test/reset")!)
         app.launchEnvironment = [
             "LIFTLOG_TEST_SERVER": "http://127.0.0.1:8790",
             "LIFTLOG_TEST_CODE": "test-only-sync-code-0001",
         ]
+        if name.contains("Watch") { app.launchEnvironment["LIFTLOG_TEST_WATCH_LOG"] = "t2" }
         app.launch()
     }
 
@@ -22,10 +26,25 @@ final class LiftLogUITests: XCTestCase {
         add(attachment)
     }
 
+    /// A web button with a pressed state (aria-pressed) counts as a switch here, not as a button.
+    private func button(_ label: String) -> XCUIElement {
+        let types = [XCUIElement.ElementType.button, .switch, .toggle].map { NSNumber(value: $0.rawValue) }
+        return app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@ AND elementType IN %@", label, types)).firstMatch
+    }
+
     private func tap(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
-        let button = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        let button = self.button(label)
         XCTAssertTrue(button.waitForExistence(timeout: 30), "No button \(label)", file: file, line: line)
         button.tap()
+    }
+
+    private let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+
+    /// Asked by iOS once, when the first rest starts.
+    private func allowNotifications() {
+        let allow = springboard.buttons["Allow"]
+        if allow.waitForExistence(timeout: 4) { allow.tap() }
     }
 
     private func cloud() async throws -> String {
@@ -35,10 +54,12 @@ final class LiftLogUITests: XCTestCase {
     }
 
     func testLogASetReachesTheBackendAndStartsRest() async throws {
+        XCTAssertTrue(button("Back").waitForExistence(timeout: 30))
         shot("01-today")
         tap("Back")
         tap("Test row")
         tap("Complete warm-up 1")
+        allowNotifications()
         XCTAssertTrue(app.webViews.staticTexts["Test row · warm-up"].waitForExistence(timeout: 10))
         shot("02-warmup")
         var text = try await cloud()
@@ -53,17 +74,37 @@ final class LiftLogUITests: XCTestCase {
         shot("03-set-logged")
     }
 
+    /// The event is made up inside the app (RestController.logFromWatchForTest), 12 seconds after launch.
+    func testWatchSetIsSavedWhileThePhoneAppIsInTheBackground() async throws {
+        XCTAssertTrue(app.webViews.buttons["Settings"].waitForExistence(timeout: 30))
+        XCUIDevice.shared.press(.home)
+        var text = ""
+        for _ in 0..<30 where !text.contains("\"reps\":13") {
+            try await Task.sleep(for: .seconds(1))
+            text = try await cloud()
+        }
+        XCTAssertNotEqual(app.state, .runningForeground)
+        XCTAssertTrue(text.contains("\"reps\":13"), "The Watch set did not reach the backend from the background")
+        shot("20-watch-set-in-background")
+    }
+
     func testLiveActivityFlipsAtZeroInBackground() async throws {
-        tap("Settings")
-        tap("10s")
+        tap("Back")
+        tap("Test row")
+        tap("Complete warm-up 1") // 30 seconds; unlike a timer test, it offers the next set
+        allowNotifications()
         XCTAssertTrue(app.webViews.buttons["Pause"].waitForExistence(timeout: 10))
-        shot("10-settings-resting")
+        shot("10-resting")
         XCUIDevice.shared.press(.home)
         try await Task.sleep(for: .seconds(2))
         shot("11-island-countdown")
-        try await Task.sleep(for: .seconds(12))
+        for _ in 0..<40 where !springboard.staticTexts.matching(NSPredicate(format: "label CONTAINS 'Rest is over'")).firstMatch.exists {
+            try await Task.sleep(for: .milliseconds(700))
+        }
+        shot("12-notification-at-zero")
+        try await Task.sleep(for: .seconds(8))
         shot("12-island-overtime")
-        let island = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+        let island = springboard
             .coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.035))
         island.press(forDuration: 1.2)
         try await Task.sleep(for: .seconds(1))
@@ -74,5 +115,16 @@ final class LiftLogUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         try await Task.sleep(for: .seconds(2))
         shot("14-lock-screen")
+        // The button on the Lock Screen logs through the app without opening it.
+        let log = springboard.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Log set, '")).firstMatch
+        XCTAssertTrue(log.waitForExistence(timeout: 5), "No Log button on the Lock Screen")
+        log.tap()
+        var text = ""
+        for _ in 0..<20 where !text.contains("\"logged\":true") {
+            try await Task.sleep(for: .seconds(1))
+            text = try await cloud()
+        }
+        shot("15-lock-screen-logged")
+        XCTAssertTrue(text.contains("\"logged\":true"), "Log on the Lock Screen did not reach the backend")
     }
 }

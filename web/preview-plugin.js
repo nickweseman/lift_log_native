@@ -2,8 +2,8 @@
 // The real timer rules are in Core/ and are tested there.
 (() => {
   let timer = null, banked = 0, undo = null, listener = () => {};
-  const receipts = [];
-  const view = () => ({ timer: timer && { ...timer }, banked, haptics: true, receipts, watch: { paired: false } });
+  let pending = [], handled = new Set();
+  const view = () => ({ timer: timer && { ...timer }, banked, haptics: true, pending: [...pending], watch: { paired: false } });
   const over = () => (timer?.kind === 'working' ? Math.max(0, ((timer.pausedAt ?? Date.now()) - timer.endsAt) / 1000) : 0);
   const done = () => (listener(view()), view());
   const plugin = {
@@ -39,6 +39,11 @@
       banked = 0;
       return { ...done(), overtime };
     },
+    setWorkout: async ({ workout, applied }) => {
+      plugin.workout = workout;
+      pending = pending.filter((e) => !applied.includes(e.id));
+      return view();
+    },
     setHaptics: async () => done(),
     setServer: async ({ url }) => ({ server: url }),
     setCode: async () => ({}),
@@ -49,9 +54,14 @@
     },
     addListener: (_event, fn) => (listener = fn),
     realFetch: window.fetch.bind(window),
+    // For tests: what Swift does when the Watch sends events.
+    fromWatch(...events) {
+      for (const e of events) if (!handled.has(e.id)) (handled.add(e.id), pending.push(e));
+      done();
+    },
   };
   for (const [name, fn] of Object.entries(plugin))
-    if (!['calls', 'addListener', 'realFetch'].includes(name))
+    if (!['calls', 'addListener', 'realFetch', 'fromWatch'].includes(name))
       plugin[name] = (options) => (plugin.calls.push([name, options]), fn(options || {}));
   window.Capacitor = { Plugins: { LiftLogNative: plugin } };
   window.__liftlogBoot ||= { server: location.origin, code: 'test-only-sync-code-0001', build: 'preview' };

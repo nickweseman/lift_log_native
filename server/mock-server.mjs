@@ -54,10 +54,16 @@ export async function handle(request, store) {
 
 const TYPES = { '.html': 'text/html', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.ico': 'image/x-icon' };
 
-export function serve({ port = 0, store, staticDir } = {}) {
+export function serve({ port = 0, store, staticDir, log = false } = {}) {
   store ||= memoryStore({ 'shared-workout-database': JSON.stringify(sampleState()) });
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (log) console.log(new Date().toISOString().slice(11, 19), req.method, url.pathname);
+    if (url.pathname === '/test/reset') {
+      store.map.clear();
+      store.map.set('shared-workout-database', JSON.stringify(sampleState()));
+      return res.writeHead(204).end();
+    }
     if (url.pathname === '/api/sync') {
       const chunks = [];
       for await (const c of req) chunks.push(c);
@@ -88,6 +94,6 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
     const i = process.argv.indexOf(name);
     return i < 0 ? fallback : process.argv[i + 1];
   };
-  const { port } = await serve({ port: Number(arg('--port', 8790)), staticDir: arg('--static') });
+  const { port } = await serve({ port: Number(arg('--port', 8790)), staticDir: arg('--static'), log: true });
   console.log(`Mock Lift Log on http://127.0.0.1:${port}`);
 }

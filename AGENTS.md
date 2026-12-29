@@ -4,33 +4,48 @@ Native iPhone and Apple Watch companion for Lift Log (a phone-first workout PWA 
 It adds a rest timer that counts down and then up in red, on the Dynamic Island, Lock Screen and Watch.
 For one user. The PWA is unchanged and stays the backup; both use the same workout data.
 
-Read `SPEC.md` first; its Revisions 2 and 3 override earlier text. `README.md` explains the layout and builds.
+Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates since Revision 4). `README.md` explains the layout and builds.
 
 ## Status (as of 2026-12-29)
 
-- Phase 0 and the Phase 1 scaffolding are written. **Nothing has run on a real device.**
-- Tests: 13 web (`npm test`), 18 timer rules (`Core`, run in CI), 2 simulator UI tests (CI).
-- Results per criterion:
+- Everything in the spec is written: phone app, Live Activity, Watch logger with complication, and the phone-only
+  fallback (Revision 5). **Nothing has run on a real device.**
+- Tests: 22 web (`npm test`), 33 shared rules (`Core`), 6 intent tests and 3 UI tests in the iPhone simulator, one
+  scripted run of phone and Watch together in paired simulators.
+- All of it is on branch `ci-split`, not merged to `master`. **The Swift written after commit 2292375 (Watch logger,
+  complication, intents, notification, Shortcuts) has never been compiled.** Only `Core` and the web part have run.
 
 | Criterion | Result | Evidence |
 | --- | --- | --- |
-| A1 unsigned IPA from CI | PASS | run 52559584320, job `ipa`, commit 2292375 |
-| A2 to A8 | UNVERIFIED | need the device session |
-| A9 signing and renewal in README | PARTLY | from WatchBridge's source and docs; observed behavior after the session |
-| B1 set reaches the backend | web tests PASS (real sync handler, invented data) | live backend: device session |
-| B2 rest starts at the exercise's target | web tests PASS | on the phone: device session |
+| A1 unsigned IPA from CI | PASS for the first version | run 52559584320, commit 2292375; full app: run 52566334050 pending |
+| A2 to A8 | UNVERIFIED | device checklist |
+| A9 signing and renewal in README | PARTLY | from WatchBridge's source and docs; observed behavior after installing |
+| B1, B2 set saved, rest at the exercise's target | web tests PASS (real sync handler, invented data) | on the phone: UNVERIFIED |
 | B3 warm-ups | PASS | web tests |
-| B4 Pause and +30s | rules tested in `Core` | on the phone: device session |
-| B5 overtime total | rules tested in `Core` | |
+| B4 pause, +30s; B5 overtime total | rules PASS in `Core` | on the phone: UNVERIFIED |
 | B6 PWA unaffected | PASS | nothing in `lift_log` or its backend changed |
+| C1, C2, C4, C5 logging and undo from the Watch | rules PASS in `Core`, saving PASS in web tests | paired simulators pending; devices UNVERIFIED |
+| C3 timers agree | UNVERIFIED | device checklist |
+| C6 automatic renewal | FAIL with WatchBridge v0.1.10 | it does not renew apps that contain a Watch app |
+| F1 Smart Stack layout | pending | screenshots from `IntentTests` |
+| F2 Live Activity buttons, F3 zero notification, F4 Shortcuts | log, reps and +30s rules PASS in `Core` | intent and UI tests pending; devices UNVERIFIED |
+| F5 phone-only IPA without a Watch app | pending | `phone-only-report.txt` from the `ipa` job |
 
 ## Where work picks up next
 
-1. The owner runs `docs/device-session.md`. Fix what fails; retest only that.
-2. Then Phase 2 (Watch logger). See "Notes for Phase 2".
-3. C6 (automatic renewal) **cannot pass with WatchBridge v0.1.10**: it does not renew apps that contain a Watch app
-   ("Watch saved renewal is not enabled in this build"). Options: reinstall weekly by hand, or the $99/year program.
-   Owner's decision, after the device session.
+1. **Watch CI run 52566334050** (workflow iOS, branch `ci-split`; commit message starts "Phone-only fallback").
+   Jobs: `ipa`, `phone-simulator`, `watch-simulator`. They were still queued at 16:43 UTC on 2026-12-29. If GitHub gave
+   up on them ("not acquired by Runner"): `gh run rerun 52566334050 --failed`. Watch in the background, not by hand:
+   `gh run view 52566334050 --json status,jobs --jq '.status,(.jobs[]|"\(.name) \(.status) \(.conclusion)")'`
+2. Expect compile errors; fix them on `ci-split`. A failed job's log:
+   `gh api --allow-escape-sequences repos/nickweseman/lift_log_native/actions/jobs/<job id>/logs`, filter for `error:`.
+3. `gh run download <run> -D build/ci`, then check both IPA reports, look at every screenshot (Smart Stack at 40 and
+   44 mm, Lock Screen at most 160 points tall, Dynamic Island, notification, Watch at 40 mm, complication) and
+   `pair.log`. The first version's phone UI tests hung for over 10 minutes with no output; time limits were added since.
+4. Fill in the table above, merge `ci-split` into `master`, push, and report the build sha with PASS/FAIL/UNVERIFIED.
+5. The owner then runs `docs/device-session.md` once USB works. Fix what fails; retest only that.
+6. Owner's decision after that: weekly reinstall by hand, phone-only with SideStore, or $99/year
+   (table in `docs/sidestore.md`).
 
 ## How it works
 
@@ -46,8 +61,16 @@ Read `SPEC.md` first; its Revisions 2 and 3 override earlier text. `README.md` e
 - **Flip at zero.** `Text(date, style: .timer)` counts down and then up by itself; the content's `staleDate` is set
   to zero time, which makes iOS redraw it in red. The spec suggested `TimelineView`; Live Activities do not
   redraw on a timeline.
-- **Watch.** WatchConnectivity only, no App Group. The phone sends its whole timer state; the Watch sends events with
-  a UUID and the phone acts on each once. In this phase events are tests and log nothing.
+- **Sets logged outside the page** (Watch, Live Activity, notification, Shortcuts) are all the same `WatchEvent` with a
+  UUID. Swift applies it to its copy of the workout at once (`Workout.apply`), starts the rest, and keeps the event in
+  a journal on disk. The page saves it with the web app's own code (`watch-sync.js`) and confirms it. Only the page
+  writes workout data. It pulls the newest cloud copy first, so a page that slept for days cannot overwrite the PWA.
+- **Watch.** WatchConnectivity only. The phone sends the workout, timer and handled event IDs (`PhoneState`); the
+  Watch shows that plus its unconfirmed taps, and resends those, in order, until they are confirmed.
+- **Watch haptics** need a "physical therapy" extended session, which watchOS starts only with the app on screen.
+- **Complication.** Gets its state through an App Group whose name is derived from the signed bundle ID. No group:
+  it shows only the name and opens the app.
+- **Phone-only build.** `project.phone-only.yml` drops the Watch app from the same project.
 
 ## Rules (do not regress)
 
@@ -57,7 +80,8 @@ Read `SPEC.md` first; its Revisions 2 and 3 override earlier text. `README.md` e
 - Never depend on the exact bundle ID at run time: signing adds the team ID. The IDs in `project.yml` never change.
 - Keep `loggingBehavior: none` in the Capacitor config: plugin calls carry the sync code.
 - Rest targets, body parts and warm-ups stay on the phone, never in the synced data.
-- A push cancels a CI run still in progress. The `xcode-27` runners can take 15 minutes or more to start, and GitHub
+- `Workout.apply` (Swift) and `applyWatchEvent` (JS) must keep the same rules; both have tests.
+- A push to the same branch cancels a CI run still in progress. The `xcode-27` runners can take 15 minutes or more to start, and GitHub
   gives up on a job after about 15 minutes; run it again.
 
 ## Choices the owner may veto
@@ -71,28 +95,37 @@ Made where the spec was silent:
 - Body part and compound/accessory are guessed from the exercise name (`rest-rules.js`), because the synced data has
   only the workout group. Both can be changed per exercise on the phone.
 - Session overtime also shows small on the Live Activity (the spec says both yes and no).
-- Haptics at zero work only while the app is open: iOS gives a suspended app none, and sounds are out of scope.
+- Reps −/+ on the Live Activity changes both sides together for exercises counted per side. The Watch app sets each.
+- The zero notification uses a silent sound file, so the phone vibrates without a sound. The Watch may still chime
+  unless it is in Silent Mode. With the Watch app running, both it and the notification tap the wrist.
+- "Start rest timer" in Shortcuts uses the current exercise's rest, and its overtime counts.
+- A pick on the Watch does not change the screen open on the phone.
+- On the phone, haptics at each overtime minute work only while the app is open: iOS gives a suspended app none.
 
-## Notes for Phase 2
+## Known limits
 
-- iOS lets an app *start* a Live Activity only while it is open, but *update* one from the background. So one
-  activity is kept for the whole workout; a set logged on the Watch before any rest has started on the phone cannot
-  show one.
-- The web page may be suspended when a Watch event arrives. Start the rest in Swift at once, keep the event in a saved
-  queue, and let the page apply it (by event ID) when it runs. Do not write the database from Swift as well.
-- Exercises with right and left reps need two counters on the Watch.
-- The complication needs its own target, `com.nickweseman.liftlog.watchkitapp.widget`.
+- iOS lets an app start a Live Activity only while it is open or from one of its buttons or Shortcuts actions. A set
+  logged on the Watch updates a running one but cannot start one. Opening the app during a rest starts it.
+- If iOS has closed the phone app, a Watch set starts it in the background and loads the page without a screen. Works
+  in the simulator at best; on the phone the set may reach the cloud only when the app is next opened. It is not lost.
+- The Watch's Undo covers sets logged on this phone or Watch, not ones checked off in the PWA.
+- The Smart Stack layout has room for four buttons: the last is Pause while counting down, +30s once over.
+- Apple's docs do not say outright that buttons work in the Smart Stack on watchOS 27.
 
 ## Environment
 
 - Developed on Windows; Swift is compiled only in CI. `gh run download <run> -n LiftLog-ipa` gets the IPA.
-- Minimum iOS and watchOS are 27.0 (Revision 3). watchOS 27 needs a Series 9, Ultra 2, SE 3 or later.
+- Owner's devices, confirmed 2026-12-29: iPhone 16 Plus on iOS 27, Watch SE 3 on watchOS 27. Minimum iOS and watchOS
+  stay at 27.0, and the Watch app is arm64 only. Closed question.
+- The device session waits on a USB data connection between the phone and the laptop (2026-12-29: charges only;
+  Windows has never detected an Apple device, so the fault comes before any driver or WatchBridge).
 - `npm run preview` uses port 8790 and a stand-in for the Swift timer; its timer is not the real one.
 
 ## Decided: do not raise again
 
 - Rest targets in the backend: declined 2026-12-29 (local only).
 - HealthKit, timer sounds, notes or RPE on the Watch, standalone Watch logging: out of scope, 2026-12-29.
+- Phase gates: dropped 2026-12-29.
 
 ## History
 

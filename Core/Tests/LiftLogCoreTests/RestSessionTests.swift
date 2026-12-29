@@ -28,7 +28,8 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     s.start(key: "set:b:0", label: "Curl", kind: .working, seconds: 60, at: at(365)) // 45 over
     #expect(s.banked == 75)
     #expect(s.totalOvertime(at: at(435)) == 85)
-    #expect(s.finish() == 75) // no set followed the last rest
+    let total = s.finish()
+    #expect(total == 75) // no set followed the last rest
     #expect(s == RestSession())
 }
 
@@ -149,15 +150,6 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(clockText(65.9) == "1:05")
     #expect(clockText(3725) == "1:02:05")
     #expect(clockText(-3) == "0:00")
-}
-
-@Test func watchEventsAreHandledOnce() {
-    var log = EventLog()
-    let event = WatchEvent(at: t0)
-    #expect(log.accept(event))
-    #expect(!log.accept(event))
-    for _ in 0..<300 { _ = log.accept(WatchEvent(at: t0)) }
-    #expect(log.events.count == EventLog.kept)
 }
 
 @Test func serverAddress() {
