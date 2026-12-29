@@ -86,7 +86,10 @@ Made where the spec was silent:
 ## Environment
 
 - Developed on Windows; Swift is compiled only in CI. `gh run download <run> -n LiftLog-ipa` gets the IPA.
-- Minimum iOS and watchOS are 27.0 (Revision 3). watchOS 27 needs a Series 9, Ultra 2, SE 3 or later.
+- Owner's devices, confirmed 2026-12-29: iPhone 16 Plus on iOS 27, Watch SE 3 on watchOS 27. Minimum iOS and watchOS
+  stay at 27.0, and the Watch app is arm64 only. Closed question.
+- The device session waits on a USB data connection between the phone and the laptop (2026-12-29: charges only;
+  Windows has never detected an Apple device, so the fault comes before any driver or WatchBridge).
 - `npm run preview` uses port 8790 and a stand-in for the Swift timer; its timer is not the real one.
 
 ## Decided: do not raise again
