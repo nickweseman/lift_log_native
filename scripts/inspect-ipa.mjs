@@ -1,0 +1,46 @@
+// Checks the built IPA without a device (macOS only: uses plutil and lipo). Fails if anything is off.
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readdirSync, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const ipa = process.argv[2];
+const dir = mkdtempSync(path.join(tmpdir(), 'ipa-'));
+execFileSync('unzip', ['-q', ipa, '-d', dir]);
+const app = path.join(dir, 'Payload/LiftLog.app');
+const plist = (bundle) =>
+  JSON.parse(execFileSync('plutil', ['-convert', 'json', '-o', '-', path.join(bundle, 'Info.plist')], { encoding: 'utf8' }));
+let failed = false;
+const check = (name, actual, expected) => {
+  const ok = JSON.stringify(actual) === JSON.stringify(expected);
+  failed ||= !ok;
+  console.log(`${ok ? 'PASS' : 'FAIL'}  ${name}: ${JSON.stringify(actual)}${ok ? '' : ` (expected ${JSON.stringify(expected)})`}`);
+};
+
+const widget = path.join(app, 'PlugIns/LiftLogWidget.appex');
+const watch = path.join(app, 'Watch/LiftLogWatch.app');
+check('phone extensions', readdirSync(path.join(app, 'PlugIns')), ['LiftLogWidget.appex']);
+check('watch apps', readdirSync(path.join(app, 'Watch')), ['LiftLogWatch.app']);
+for (const [name, bundle, id] of [
+  ['phone', app, 'com.nickweseman.liftlog'],
+  ['widget', widget, 'com.nickweseman.liftlog.widget'],
+  ['watch', watch, 'com.nickweseman.liftlog.watchkitapp'],
+]) {
+  const info = plist(bundle);
+  check(`${name} bundle ID`, info.CFBundleIdentifier, id);
+  check(`${name} minimum OS`, info.MinimumOSVersion, '27.0');
+  const executable = path.join(bundle, info.CFBundleExecutable);
+  const archs = execFileSync('lipo', ['-archs', executable], { encoding: 'utf8' }).trim();
+  check(`${name} is built for a device`, archs.split(' ').includes('arm64'), true);
+  console.log(`      ${name} architectures: ${archs}, ${(statSync(executable).size / 1e6).toFixed(1)} MB`);
+}
+check('watch belongs to phone app', plist(watch).WKCompanionAppBundleIdentifier, 'com.nickweseman.liftlog');
+check('Live Activities on', plist(app).NSSupportsLiveActivities, true);
+check('build marker', plist(app).LiftLogBuild, process.argv[3]);
+check('widget type', plist(widget).NSExtension.NSExtensionPointIdentifier, 'com.apple.widgetkit-extension');
+for (const file of ['public/index.html', 'public/native/native-ui.js', 'public/js/store.js', 'capacitor.config.json'])
+  check(file, existsSync(path.join(app, file)), true);
+check('no preview plugin', existsSync(path.join(app, 'public/native/preview-plugin.js')), false);
+check('no provisioning profile', existsSync(path.join(app, 'embedded.mobileprovision')), false);
+console.log('      frameworks:', existsSync(path.join(app, 'Frameworks')) ? readdirSync(path.join(app, 'Frameworks')) : 'none');
+process.exit(failed ? 1 : 0);

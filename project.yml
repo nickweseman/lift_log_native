@@ -1,0 +1,102 @@
+# XcodeGen turns this into LiftLog.xcodeproj in CI. The Xcode project itself is never committed.
+name: LiftLog
+options:
+  deploymentTarget: { iOS: "27.0", watchOS: "27.0" }
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    BUILD_SHA: dev
+    DEAD_CODE_STRIPPING: YES
+packages:
+  LiftLogCore: { path: Core }
+  Capacitor: { path: node_modules/@capacitor/ios }
+targets:
+  LiftLog:
+    type: application
+    platform: iOS
+    sources:
+      - ios/App
+      - ios/Shared
+      - { path: build/public, type: folder, buildPhase: resources }
+      - { path: build/capacitor.config.json, buildPhase: resources }
+    dependencies:
+      - package: LiftLogCore
+      - package: Capacitor
+      - target: LiftLogWidget
+      - target: LiftLogWatch
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog
+        TARGETED_DEVICE_FAMILY: "1"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+    info:
+      path: ios/App/Info.plist
+      properties:
+        CFBundleDisplayName: Lift Log
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LiftLogBuild: $(BUILD_SHA)
+        NSSupportsLiveActivities: true
+        NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+        UILaunchScreen: { UIColorName: LaunchBackground }
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
+        UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
+  LiftLogWidget:
+    type: app-extension
+    platform: iOS
+    sources: [ios/Widget, ios/Shared]
+    dependencies:
+      - package: LiftLogCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog.widget
+        TARGETED_DEVICE_FAMILY: "1"
+    info:
+      path: ios/Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Lift Log
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+  LiftLogWatch:
+    type: application
+    platform: watchOS
+    sources: [ios/Watch]
+    dependencies:
+      - package: LiftLogCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog.watchkitapp
+        TARGETED_DEVICE_FAMILY: "4"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        SKIP_INSTALL: YES
+    info:
+      path: ios/Watch/Info.plist
+      properties:
+        CFBundleDisplayName: Lift Log
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        WKApplication: true
+        WKCompanionAppBundleIdentifier: com.nickweseman.liftlog
+  LiftLogUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    sources: [ios/UITests]
+    dependencies:
+      - target: LiftLog
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog.uitests
+        GENERATE_INFOPLIST_FILE: YES
+schemes:
+  LiftLog:
+    build:
+      targets: { LiftLog: all, LiftLogUITests: [test] }
+    test:
+      targets: [LiftLogUITests]
+  LiftLogWatch:
+    build:
+      targets: { LiftLogWatch: all }

@@ -1,0 +1,90 @@
+/* Native-only additions; uses the colors defined in css/app.css. */
+#restbar {
+  position: fixed;
+  z-index: 11;
+  left: 0;
+  right: 0;
+  bottom: calc(env(safe-area-inset-bottom) + 66px);
+  padding: 0 12px;
+  pointer-events: none;
+}
+.restbox {
+  pointer-events: auto;
+  max-width: 626px;
+  margin: auto;
+  padding: 10px 12px;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  background: var(--surface);
+  border: 1px solid var(--line-strong);
+  border-radius: var(--r-lg);
+  box-shadow: 0 6px 24px rgb(0 0 0 / 45%);
+}
+.restbox.over {
+  background: #3a1719;
+  border-color: #ff5a5f;
+}
+.restcopy {
+  flex: 1;
+  min-width: 0;
+  display: grid;
+}
+.restlabel {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+}
+.resttime {
+  font-size: 30px;
+  line-height: 1.1;
+  font-variant-numeric: tabular-nums;
+}
+.over .resttime {
+  color: #ff6b70;
+}
+.resttotal {
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.restbtns {
+  display: flex;
+  gap: 6px;
+}
+.restbtns .btn {
+  min-height: 44px;
+  padding-inline: 10px;
+}
+body.resting .app {
+  padding-bottom: calc(env(safe-area-inset-bottom) + 200px);
+}
+.warmups {
+  display: grid;
+  gap: 8px;
+}
+.warmup {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  width: 100%;
+  padding: 8px 12px;
+  text-align: left;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+}
+.warmup.done {
+  background: var(--lime-tint);
+}
+.partselect {
+  width: auto;
+}
+.overtimecard strong {
+  font-size: 26px;
+  font-variant-numeric: tabular-nums;
+}
+.buildmark {
+  text-align: center;
+}

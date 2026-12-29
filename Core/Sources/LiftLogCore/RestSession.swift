@@ -1,0 +1,142 @@
+import Foundation
+
+public enum RestKind: String, Codable, Hashable, Sendable {
+    /// Rest after a logged set. Its overtime counts toward the session total.
+    case working
+    /// Rest after a warm-up set. Overtime shows but is not added to the total.
+    case warmup
+    /// Timer test from Settings. Never counted.
+    case test
+}
+
+/// One rest. Everything derives from dates, so it stays right while the app is suspended.
+public struct RestTimer: Codable, Hashable, Sendable {
+    /// What started it (`set:<exercise>:<row>`), so unchecking that set can cancel it.
+    public var key: String
+    public var label: String
+    public var kind: RestKind
+    public var startedAt: Date
+    /// When the countdown reaches zero; overtime counts up from here.
+    public var endsAt: Date
+    public var pausedAt: Date?
+
+    public init(key: String, label: String, kind: RestKind, startedAt: Date, endsAt: Date, pausedAt: Date? = nil) {
+        self.key = key
+        self.label = label
+        self.kind = kind
+        self.startedAt = startedAt
+        self.endsAt = endsAt
+        self.pausedAt = pausedAt
+    }
+
+    public func remaining(at now: Date) -> TimeInterval {
+        max(0, endsAt.timeIntervalSince(pausedAt ?? now))
+    }
+
+    public func overtime(at now: Date) -> TimeInterval {
+        max(0, (pausedAt ?? now).timeIntervalSince(endsAt))
+    }
+
+    public func isOver(at now: Date) -> Bool {
+        (pausedAt ?? now) >= endsAt
+    }
+}
+
+/// The running rest plus the overtime added up over the workout.
+public struct RestSession: Codable, Hashable, Sendable {
+    public private(set) var current: RestTimer?
+    /// Overtime of finished rests this workout, in seconds.
+    public private(set) var banked: TimeInterval = 0
+    private var undo: UndoPoint?
+
+    private struct UndoPoint: Codable, Hashable, Sendable {
+        var current: RestTimer?
+        var banked: TimeInterval
+    }
+
+    public static let extendBy: TimeInterval = 30
+    public static let abandonedAfter: TimeInterval = 4 * 3600
+
+    public init() {}
+
+    /// Session overtime including the running rest.
+    public func totalOvertime(at now: Date) -> TimeInterval {
+        banked + countedOvertime(at: now)
+    }
+
+    private func countedOvertime(at now: Date) -> TimeInterval {
+        guard let current, current.kind == .working else { return 0 }
+        return current.overtime(at: now)
+    }
+
+    /// Starting a rest ends the one before it and adds that one's overtime to the total.
+    public mutating func start(key: String, label: String, kind: RestKind, seconds: TimeInterval, at now: Date) {
+        undo = UndoPoint(current: current, banked: banked)
+        banked += countedOvertime(at: now)
+        current = RestTimer(key: key, label: label, kind: kind, startedAt: now, endsAt: now.addingTimeInterval(seconds))
+    }
+
+    /// A set checked by mistake: puts back the rest that was running before it, with its overtime.
+    /// Does nothing if that set's rest is no longer the running one.
+    public mutating func undoStart(key: String) {
+        guard current?.key == key else { return }
+        current = undo?.current
+        banked = undo?.banked ?? banked
+        undo = nil
+    }
+
+    public mutating func togglePause(at now: Date) {
+        guard var timer = current else { return }
+        if let pausedAt = timer.pausedAt {
+            timer.endsAt.addTimeInterval(now.timeIntervalSince(pausedAt))
+            timer.pausedAt = nil
+        } else {
+            timer.pausedAt = now
+        }
+        current = timer
+    }
+
+    /// +30s. In overtime this erases what this rest accrued and counts down again (by design, see SPEC).
+    public mutating func extend(at now: Date) {
+        guard var timer = current else { return }
+        timer.endsAt = max(timer.endsAt, timer.pausedAt ?? now).addingTimeInterval(Self.extendBy)
+        current = timer
+    }
+
+    /// Ends the rest early or late; overtime so far still counts.
+    public mutating func stop(at now: Date) {
+        banked += countedOvertime(at: now)
+        current = nil
+        undo = nil
+    }
+
+    /// Workout saved. The rest still running has no set after it, so its overtime is not counted.
+    public mutating func finish() -> TimeInterval {
+        let total = banked
+        self = RestSession()
+        return total
+    }
+
+    /// Clears a rest forgotten long ago (left the gym without finishing), so it cannot count for hours.
+    public mutating func dropIfAbandoned(at now: Date) {
+        guard let current, current.pausedAt == nil,
+              now.timeIntervalSince(current.endsAt) > Self.abandonedAfter else { return }
+        self = RestSession()
+    }
+
+    /// Next moment worth a haptic: zero, then each full overtime minute.
+    public func nextMark(after now: Date) -> Date? {
+        guard let current, current.pausedAt == nil else { return nil }
+        if now < current.endsAt { return current.endsAt }
+        let minutes = (now.timeIntervalSince(current.endsAt) / 60).rounded(.down) + 1
+        return current.endsAt.addingTimeInterval(minutes * 60)
+    }
+}
+
+/// `1:05`, or `1:02:05` from an hour up. Same format as the web screens.
+public func clockText(_ seconds: TimeInterval) -> String {
+    let s = Int(max(0, seconds))
+    let (h, m, r) = (s / 3600, s / 60 % 60, s % 60)
+    let two = { (n: Int) in n < 10 ? "0\(n)" : "\(n)" }
+    return h > 0 ? "\(h):\(two(m)):\(two(r))" : "\(m):\(two(r))"
+}

@@ -1,0 +1,114 @@
+import Capacitor
+import LiftLogCore
+import UIKit
+
+/// The commands the web page can call (web/native/). Timer commands answer with the new state.
+@objc(LiftLogPlugin)
+final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
+    let identifier = "LiftLogPlugin"
+    let jsName = "LiftLogNative"
+    let pluginMethods: [CAPPluginMethod] = [
+        "getState", "startRest", "undoRest", "togglePause", "extend", "stop", "finishSession",
+        "setHaptics", "setServer", "setCode", "sync", "shareFile",
+    ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
+
+    override func load() {
+        NotificationCenter.default.addObserver(forName: RestController.didChange, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.notifyListeners("state", data: RestController.shared.webState) }
+        }
+    }
+
+    /// Capacitor calls plugins off the main thread; the timer lives on it.
+    private func onMain(_ body: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async { MainActor.assumeIsolated(body) }
+    }
+
+    private func change(_ call: CAPPluginCall, tap: Bool = false, _ body: @escaping (inout RestSession) -> Void) {
+        onMain {
+            RestController.shared.change(body)
+            if tap { RestController.shared.tap() }
+            call.resolve(RestController.shared.webState)
+        }
+    }
+
+    @objc func getState(_ call: CAPPluginCall) {
+        onMain { call.resolve(RestController.shared.webState) }
+    }
+
+    @objc func startRest(_ call: CAPPluginCall) {
+        guard let key = call.getString("key"), let label = call.getString("label"),
+              let kind = call.getString("kind").flatMap(RestKind.init), let seconds = call.getDouble("seconds"),
+              (1...3600).contains(seconds) else { return call.reject("Bad rest") }
+        change(call, tap: true) { $0.start(key: key, label: label, kind: kind, seconds: seconds, at: .now) }
+    }
+
+    @objc func undoRest(_ call: CAPPluginCall) {
+        let key = call.getString("key") ?? ""
+        change(call) { $0.undoStart(key: key) }
+    }
+
+    @objc func togglePause(_ call: CAPPluginCall) { change(call) { $0.togglePause(at: .now) } }
+    @objc func extend(_ call: CAPPluginCall) { change(call) { $0.extend(at: .now) } }
+    @objc func stop(_ call: CAPPluginCall) { change(call) { $0.stop(at: .now) } }
+
+    @objc func finishSession(_ call: CAPPluginCall) {
+        onMain {
+            let overtime = RestController.shared.finish()
+            call.resolve(RestController.shared.webState.merging(["overtime": overtime]) { $1 })
+        }
+    }
+
+    @objc func setHaptics(_ call: CAPPluginCall) {
+        let on = call.getBool("on") ?? true
+        onMain {
+            Settings.haptics = on
+            call.resolve(RestController.shared.webState)
+        }
+    }
+
+    @objc func setServer(_ call: CAPPluginCall) {
+        let text = call.getString("url") ?? ""
+        onMain {
+            guard let server = ServerAddress.normalize(text, allowLocalHTTP: Settings.allowLocalHTTP) else {
+                return call.reject("Enter an address that starts with https://")
+            }
+            do {
+                try Settings.setServer(server)
+                call.resolve(["server": server])
+            } catch { call.reject(error.localizedDescription) }
+        }
+    }
+
+    @objc func setCode(_ call: CAPPluginCall) {
+        let code = call.getString("code") ?? ""
+        onMain {
+            do {
+                try Settings.setCode(code)
+                call.resolve()
+            } catch { call.reject(error.localizedDescription) }
+        }
+    }
+
+    @objc func sync(_ call: CAPPluginCall) {
+        let method = call.getString("method") ?? "GET", code = call.getString("code") ?? "", body = call.getString("body") ?? ""
+        Task { @MainActor in
+            guard let server = Settings.server else { return call.reject("No server address set") }
+            do {
+                let answer = try await SyncClient.send(server: server, method: method, code: code, body: body)
+                call.resolve(["status": answer.status, "body": answer.body])
+            } catch { call.reject(error.localizedDescription) }
+        }
+    }
+
+    @objc func shareFile(_ call: CAPPluginCall) {
+        let name = (call.getString("name") ?? "lift-log.json").replacingOccurrences(of: "/", with: "-")
+        let text = call.getString("text") ?? ""
+        onMain { [weak self] in
+            let file = FileManager.default.temporaryDirectory.appendingPathComponent(name)
+            do { try Data(text.utf8).write(to: file) } catch { return call.reject(error.localizedDescription) }
+            let sheet = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+            self?.bridge?.viewController?.present(sheet, animated: true)
+            call.resolve()
+        }
+    }
+}

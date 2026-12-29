@@ -1,0 +1,51 @@
+import ActivityKit
+import Foundation
+import LiftLogCore
+
+/// Keeps one Live Activity matching the session: started on the first rest (iOS allows starting only while
+/// the app is open), updated for each one after, ended when no rest is running.
+@MainActor
+final class LiveActivityDriver {
+    var onChange: () -> Void = {}
+    private(set) var problem: String? {
+        didSet { if problem != oldValue { onChange() } }
+    }
+
+    private var last: Task<Void, Never>?
+
+    /// Updates run one after another, so an older one can never land last.
+    func show(_ session: RestSession) {
+        let previous = last
+        last = Task {
+            await previous?.value
+            await apply(session)
+        }
+    }
+
+    private func apply(_ session: RestSession) async {
+        typealias RestActivity = Activity<RestActivityAttributes>
+        let live = RestActivity.activities.first { $0.activityState == .active || $0.activityState == .stale }
+        guard let timer = session.current else {
+            for activity in RestActivity.activities { await activity.end(nil, dismissalPolicy: .immediate) }
+            return
+        }
+        // Going stale at zero is what turns the display red while the app is suspended (see RestFace).
+        let staleDate = timer.pausedAt == nil && timer.endsAt > .now ? timer.endsAt : nil
+        let content = ActivityContent(
+            state: RestActivityAttributes.ContentState(timer: timer, banked: session.banked), staleDate: staleDate
+        )
+        if let live {
+            await live.update(content)
+            problem = nil
+        } else if ActivityAuthorizationInfo().areActivitiesEnabled {
+            do {
+                _ = try RestActivity.request(attributes: RestActivityAttributes(), content: content, pushType: nil)
+                problem = nil
+            } catch {
+                problem = error.localizedDescription
+            }
+        } else {
+            problem = "Turned off in iOS Settings → Lift Log → Live Activities"
+        }
+    }
+}

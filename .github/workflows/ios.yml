@@ -1,0 +1,96 @@
+name: iOS
+on:
+  push:
+    branches: [master]
+  pull_request:
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: ios-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+jobs:
+  web:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24 }
+      - run: npm test
+
+  core:
+    runs-on: xcode-27
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: swift test --package-path Core
+
+  ipa:
+    runs-on: xcode-27
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the project
+        run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
+      - name: Build without signing
+        run: |
+          set -o pipefail
+          xcodebuild archive -project LiftLog.xcodeproj -scheme LiftLog -destination 'generic/platform=iOS' \
+            -archivePath build/LiftLog.xcarchive CODE_SIGNING_ALLOWED=NO "BUILD_SHA=${GITHUB_SHA::7}" 2>&1 \
+            | tee build/archive.log | grep -E 'error:|warning: .*\.swift|\*\* ' || { grep -B2 -A6 'error:' build/archive.log | head -80; exit 1; }
+      - name: Package and inspect
+        run: |
+          mkdir -p build/ipa/Payload
+          cp -R build/LiftLog.xcarchive/Products/Applications/LiftLog.app build/ipa/Payload/
+          (cd build/ipa && zip -qry ../LiftLog.ipa Payload)
+          node scripts/inspect-ipa.mjs build/LiftLog.ipa "${GITHUB_SHA::7}" | tee build/ipa-report.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: LiftLog-ipa
+          path: |
+            build/LiftLog.ipa
+            build/ipa-report.txt
+          if-no-files-found: error
+
+  simulator:
+    runs-on: xcode-27
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate the project
+        run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
+      - name: Phone tests with screenshots
+        run: |
+          node server/mock-server.mjs --port 8790 > build/server.log 2>&1 &
+          set -o pipefail
+          xcodebuild test -project LiftLog.xcodeproj -scheme LiftLog \
+            -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2' \
+            -resultBundlePath build/phone.xcresult 2>&1 \
+            | tee build/test.log | grep -E "error:|Test Case|\*\* " || { tail -60 build/test.log; exit 1; }
+      - name: Watch screenshots
+        if: always()
+        run: |
+          xcodebuild build -project LiftLog.xcodeproj -scheme LiftLogWatch -derivedDataPath build/watch \
+            -destination 'platform=watchOS Simulator,name=Apple Watch Series 12 (46mm),OS=27.2' -quiet
+          id=$(xcrun simctl list devices 'watchOS 27.2' | grep -m1 'Series 12 (46mm)' | grep -oE '[0-9A-F-]{36}')
+          xcrun simctl bootstatus "$id" -b
+          xcrun simctl install "$id" build/watch/Build/Products/Debug-watchsimulator/LiftLogWatch.app
+          mkdir -p build/shots
+          for left in 95 -42; do
+            SIMCTL_CHILD_LIFTLOG_DEMO_REST=$left xcrun simctl launch --terminate-running-process "$id" com.nickweseman.liftlog.watchkitapp
+            sleep 6
+            xcrun simctl io "$id" screenshot "build/shots/watch$left.png"
+          done
+      - name: Collect screenshots
+        if: always()
+        run: xcrun xcresulttool export attachments --path build/phone.xcresult --output-path build/shots || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: simulator
+          path: |
+            build/shots
+            build/*.log

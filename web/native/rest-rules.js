@@ -1,0 +1,152 @@
+// Pure rules for rest targets, body parts and warm-ups. Everything here is stored ONLY on this phone
+// (localStorage keys starting `liftlog-native:`), never in the workout data that syncs.
+
+const REST_COMPOUND = 150,
+  REST_ACCESSORY = 120,
+  REST_STEP = 15,
+  REST_MIN = 15,
+  REST_MAX = 600;
+
+const BODY_PARTS = ['Chest', 'Back', 'Shoulders', 'Legs', 'Biceps', 'Triceps', 'Abs', 'Other'];
+
+// Rest after each warm-up set. Reps and percentages repeat the app's own Training rules card.
+const WARMUP_FIRST = [
+  { seconds: 30, label: '10 reps @ 25%' },
+  { seconds: 60, label: '5 reps @ 50%' },
+  { seconds: 60, label: '3 reps @ 75%' },
+];
+const WARMUP_NEXT = [{ seconds: 60, label: '5 reps @ 50%' }];
+
+const EX_PREFS_KEY = 'liftlog-native:exercise-prefs';
+const WARMUP_KEY = 'liftlog-native:warmups';
+const OVERTIME_KEY = 'liftlog-native:last-overtime';
+
+function readNative(key) {
+  try {
+    const value = JSON.parse(localStorage.getItem(key));
+    return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeNative(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch {}
+}
+
+// The workout data only knows the workout group ("Back" also holds biceps), so the body part is guessed
+// from the name. First match wins: "leg curl" is legs, "rear delt pec deck" is shoulders.
+function guessBodyPart(e) {
+  const n = (e?.name || '').toLowerCase();
+  if (/\babs|abdom|\bab\b|crunch|sit-?up|plank|(knee|leg) raise/.test(n)) return 'Abs';
+  if (/\bleg|calf|calves|squat|quad|hamstring|glute|lunge|\bhip\b|deadlift/.test(n)) return 'Legs';
+  if (/tricep|push-?down|skull/.test(n)) return 'Triceps';
+  if (/bicep|curl/.test(n)) return 'Biceps';
+  if (/shoulder|delt|lateral raise|overhead|shrug|face pull/.test(n)) return 'Shoulders';
+  if (/chest|bench|incline|decline|\bpec|\bfly|push-?up|\bdips?\b/.test(n)) return 'Chest';
+  if (/\brow|pull-?up|chin-?up|pull-?down|\blats?\b|\bback\b/.test(n)) return 'Back';
+  return e ? { 'Chest & Abs': 'Chest', Back: 'Back' }[groups(e)[0]] || 'Other' : 'Other';
+}
+
+function guessCompound(e) {
+  if (['Abs', 'Biceps', 'Triceps'].includes(guessBodyPart(e))) return false;
+  const n = (e?.name || '').toLowerCase();
+  if (/extension|curl|raise|\bfly|pec deck|delt|calf|shrug|face pull/.test(n)) return false;
+  return /press|bench|\brow|pull-?up|chin-?up|pull-?down|squat|deadlift|lunge|\bdips?\b|push-?up/.test(n);
+}
+
+const exercisePrefs = (id) => readNative(EX_PREFS_KEY)[id] || {};
+
+function setExercisePref(id, change) {
+  const all = readNative(EX_PREFS_KEY);
+  all[id] = { ...all[id], ...change };
+  writeNative(EX_PREFS_KEY, all);
+}
+
+function bodyPart(e) {
+  const saved = exercisePrefs(e?.id).part;
+  return BODY_PARTS.includes(saved) ? saved : guessBodyPart(e);
+}
+
+function restTarget(e) {
+  const saved = Number(exercisePrefs(e?.id).rest);
+  if (saved >= REST_MIN && saved <= REST_MAX) return saved;
+  return guessCompound(e) ? REST_COMPOUND : REST_ACCESSORY;
+}
+
+const dayKey = (d = new Date()) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
+
+// {day, first: {bodyPart: exerciseId}, checked: {exerciseId: [bool]}}; starts over each day.
+function warmupDay() {
+  const saved = readNative(WARMUP_KEY);
+  if (saved.day === dayKey() && saved.first && saved.checked) return saved;
+  return { day: dayKey(), first: {}, checked: {} };
+}
+
+// Exercises with a logged set today: in the current session or a session saved today (either app).
+function exercisesLoggedToday() {
+  const ids = new Set();
+  const add = (sets) => {
+    for (const [id, rows] of Object.entries(sets || {})) if (rows.some((r) => r.logged)) ids.add(id);
+  };
+  add(state.session.sets);
+  for (const h of state.history) if (dayKey(new Date(h.date)) === dayKey()) add(h.sets);
+  return ids;
+}
+
+// Is this the first exercise for its body part today? Once an exercise is started it keeps its answer.
+function isFirstForPart(e) {
+  const part = bodyPart(e),
+    claimed = warmupDay().first[part];
+  if (claimed) return claimed === e.id;
+  return ![...exercisesLoggedToday()].some((id) => id !== e.id && ex(id) && bodyPart(ex(id)) === part);
+}
+
+// Records the exercise as started, so opening a second one no longer counts as the first.
+function claimFirst(e) {
+  if (!isFirstForPart(e)) return;
+  const day = warmupDay();
+  day.first[bodyPart(e)] = e.id;
+  writeNative(WARMUP_KEY, day);
+}
+
+function warmupPlan(e) {
+  const checked = warmupDay().checked[e.id] || [];
+  return (isFirstForPart(e) ? WARMUP_FIRST : WARMUP_NEXT).map((step, i) => ({
+    ...step,
+    done: checked[i] === true,
+  }));
+}
+
+function setWarmup(e, i, done) {
+  if (done) claimFirst(e);
+  const day = warmupDay();
+  (day.checked[e.id] ||= [])[i] = done;
+  writeNative(WARMUP_KEY, day);
+}
+
+// ---- Timer display. The timer itself lives in Swift (Core/Sources/LiftLogCore/RestSession.swift). ----
+
+function clock(seconds) {
+  const s = Math.max(0, Math.floor(seconds)),
+    pad = (x) => String(x).padStart(2, '0'),
+    h = Math.floor(s / 3600);
+  return h
+    ? `${h}:${pad(Math.floor((s % 3600) / 60))}:${pad(s % 60)}`
+    : `${Math.floor(s / 60)}:${pad(s % 60)}`;
+}
+
+// timer: {endsAt, pausedAt, kind, label} with times in ms; banked in seconds.
+function restDisplay(timer, banked, now = Date.now()) {
+  const left = (timer.endsAt - (timer.pausedAt ?? now)) / 1000,
+    over = left <= 0,
+    counts = timer.kind === 'working';
+  return {
+    over,
+    paused: timer.pausedAt != null,
+    text: over ? '+' + clock(-left) : clock(Math.ceil(left)),
+    total: clock(banked + (over && counts ? -left : 0)),
+  };
+}

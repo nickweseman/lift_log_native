@@ -1,0 +1,16 @@
+node_modules/
+build/
+DerivedData/
+*.xcodeproj/
+*.xcresult/
+*.ipa
+.build/
+.swiftpm/
+ios/App/Info.plist
+ios/Widget/Info.plist
+ios/Watch/Info.plist
+.env*
+data/
+.claude/
+.idea/
+.DS_Store
