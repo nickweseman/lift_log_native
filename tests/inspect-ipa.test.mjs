@@ -429,11 +429,91 @@ test('fails with named assertions on dev endpoints, insecure ATS, preview plugin
       'capacitor.config.json loggingBehavior',
       'capacitor.config.json server.url',
       'capacitor.config.json server.cleartext',
-      'no dev endpoints in web assets, capacitor config, or plists',
+      'no dev endpoints in bundle text files or plists',
       'no dev endpoints or debug hooks in executables',
     ]) {
       assert.ok(res.failedNames.includes(expectedName), `expected failure "${expectedName}" in ${JSON.stringify(res.failedNames)}`);
     }
+  });
+});
+
+test('catches HTTPS, WebSocket, private LAN, and .local dev URLs in executables while allowing bare ServerAddress hostnames', () => {
+  // Positive control: bare localhost / 127.0.0.1 literals (as in ServerAddress.swift) and non-private URLs pass.
+  withTempIpa(makeFixtureFiles({
+    phoneMachO: { extraString: 'https://\x00localhost\x00127.0.0.1\x00https://capacitorjs.com/\x00https://172.32.0.1/public' },
+  }), (ipaPath) => {
+    const res = inspectIpa(ipaPath, { expectedBuildSha: 'f381010' });
+    assert.equal(res.passed, true, formatReport(res));
+  });
+
+  const binaryCases = [
+    'https://localhost:3000',
+    'https://127.0.0.1:8443',
+    'https://0.0.0.0:3000',
+    'ws://localhost:3000',
+    'wss://localhost:3000',
+    'http://192.168.1.5:3000',
+    'https://10.0.0.5:8080',
+    'http://172.16.0.2:3000',
+    'https://172.31.255.1/api',
+    'https://dev-mac.local:8443',
+  ];
+  for (const endpoint of binaryCases) {
+    withTempIpa(makeFixtureFiles({
+      phoneMachO: { extraString: `\0${endpoint}\0` },
+    }), (ipaPath) => {
+      const res = inspectIpa(ipaPath, { expectedBuildSha: 'f381010' });
+      assert.equal(res.passed, false, `expected binary endpoint ${endpoint} to fail`);
+      assert.ok(
+        res.failedNames.includes('no dev endpoints or debug hooks in executables'),
+        `expected executable failure for ${endpoint}, got ${JSON.stringify(res.failedNames)}`,
+      );
+    });
+  }
+});
+
+test('catches ws:// and wss:// dev URLs in web assets and text files', () => {
+  for (const wsUrl of ['ws://localhost:3000', 'wss://localhost:3000', 'ws://192.168.1.5:3000', 'wss://dev-mac.local:8443']) {
+    withTempIpa(makeFixtureFiles({
+      extraFiles: [[`${APP}/public/js/store.js`, `const sock = new WebSocket("${wsUrl}");`]],
+    }), (ipaPath) => {
+      const res = inspectIpa(ipaPath, { expectedBuildSha: 'f381010' });
+      assert.equal(res.passed, false, `expected WebSocket endpoint ${wsUrl} to fail`);
+      assert.ok(
+        res.failedNames.includes('no dev endpoints in bundle text files or plists'),
+        `expected text failure for ${wsUrl}, got ${JSON.stringify(res.failedNames)}`,
+      );
+    });
+  }
+});
+
+test('scans text files and extra plists across every bundle (phone, widget, Watch, complication)', () => {
+  const bundleCases = [
+    [`${APP}/config.json`, '{"u":"http://localhost:8790"}'],
+    [`${WIDGET}/config.json`, '{"u":"http://192.168.1.5:3000"}'],
+    [`${WATCH}/config.json`, '{"u":"http://localhost:8790"}'],
+    [`${COMPLICATION}/settings.plist`, toBinaryPlist({ endpoint: 'https://localhost:3000' })],
+    [`${APP}/Capacitor_Capacitor.bundle/assets/native-bridge.js`, '// dev http://localhost:8790'],
+  ];
+  for (const [filePath, contents] of bundleCases) {
+    withTempIpa(makeFixtureFiles({
+      extraFiles: [[filePath, contents]],
+    }), (ipaPath) => {
+      const res = inspectIpa(ipaPath, { expectedBuildSha: 'f381010' });
+      assert.equal(res.passed, false, `expected ${filePath} to fail`);
+      assert.ok(
+        res.failedNames.includes('no dev endpoints in bundle text files or plists'),
+        `expected bundle text failure for ${filePath}, got ${JSON.stringify(res.failedNames)}`,
+      );
+    });
+  }
+
+  // Third-party Capacitor bundle doc comments remain allowed while dev endpoints inside it fail above.
+  withTempIpa(makeFixtureFiles({
+    extraFiles: [[`${APP}/Capacitor_Capacitor.bundle/assets/native-bridge.js`, '/*! Capacitor: https://capacitorjs.com/ - MIT License */']],
+  }), (ipaPath) => {
+    const res = inspectIpa(ipaPath, { expectedBuildSha: 'f381010' });
+    assert.equal(res.passed, true, formatReport(res));
   });
 });
 

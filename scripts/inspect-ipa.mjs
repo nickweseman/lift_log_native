@@ -13,10 +13,15 @@ const WIDGET = `${APP}/PlugIns/LiftLogWidget.appex`;
 const WATCH = `${APP}/Watch/LiftLogWatch.app`;
 const COMPLICATION = `${WATCH}/PlugIns/LiftLogComplication.appex`;
 
+const PRIVATE_LAN_HOST = '(?:10(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){3}|172\\.(?:1[6-9]|2\\d|3[01])(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){2}|192\\.168(?:\\.(?:25[0-5]|2[0-4]\\d|1?\\d?\\d)){2})';
+const MDNS_LOCAL_HOST = '(?:[a-z0-9-]+\\.)+local';
+
 const DEV_TEXT_PATTERNS = [
-  { label: 'localhost URL', re: /https?:\/\/localhost(?::\d+)?/i },
-  { label: 'loopback IP', re: /\b127\.0\.0\.1\b/ },
-  { label: 'wildcard bind IP', re: /https?:\/\/0\.0\.0\.0(?::\d+)?/i },
+  { label: 'localhost URL', re: /(?:https?|wss?):\/\/localhost(?::\d+)?(?![a-z0-9.-])/i },
+  { label: 'loopback IP', re: /\b127\.0\.0\.1\b|(?:https?|wss?):\/\/\[::1\](?::\d+)?/i },
+  { label: 'wildcard bind IP', re: /(?:https?|wss?):\/\/0\.0\.0\.0(?::\d+)?(?![\d.])/i },
+  { label: 'private LAN URL', re: new RegExp(`(?:https?|wss?):\\/\\/${PRIVATE_LAN_HOST}(?::\\d+)?(?![\\d.])`, 'i') },
+  { label: 'mDNS .local URL', re: new RegExp(`(?:https?|wss?):\\/\\/${MDNS_LOCAL_HOST}(?::\\d+)?(?![a-z0-9.-])`, 'i') },
   { label: 'preview port 8790', re: /:8790\b/ },
   { label: 'preview plugin reference', re: /preview-plugin\.js/i },
   { label: 'test server env var', re: /LIFTLOG_TEST_SERVER/ },
@@ -25,18 +30,23 @@ const DEV_TEXT_PATTERNS = [
   { label: 'tunnel/dev host', re: /\b(?:trycloudflare\.com|ngrok(?:-free)?\.(?:io|app)|\.local(?::\d+)?)\b/i },
 ];
 
+// Match full URLs (not bare hostnames) in binaries: ServerAddress.swift legitimately contains bare "localhost" and "127.0.0.1".
 const DEV_BINARY_PATTERNS = [
   { label: 'test server env var', re: /LIFTLOG_TEST_SERVER/ },
   { label: 'test sync code env var', re: /LIFTLOG_TEST_CODE/ },
   { label: 'test sync code literal', re: /test-only-sync-code/i },
-  { label: 'localhost HTTP endpoint', re: /http:\/\/localhost(?::\d+)?/i },
-  { label: 'loopback HTTP endpoint', re: /http:\/\/127\.0\.0\.1(?::\d+)?/i },
-  { label: 'wildcard HTTP endpoint', re: /http:\/\/0\.0\.0\.0(?::\d+)?/i },
+  { label: 'localhost URL', re: /(?:https?|wss?):\/\/localhost(?::\d+)?(?![a-z0-9.-])/i },
+  { label: 'loopback URL', re: /(?:https?|wss?):\/\/(?:127\.0\.0\.1|\[::1\])(?::\d+)?(?![\d.])/i },
+  { label: 'wildcard bind URL', re: /(?:https?|wss?):\/\/0\.0\.0\.0(?::\d+)?(?![\d.])/i },
+  { label: 'private LAN URL', re: new RegExp(`(?:https?|wss?):\\/\\/${PRIVATE_LAN_HOST}(?::\\d+)?(?![\\d.])`, 'i') },
+  { label: 'mDNS .local URL', re: new RegExp(`(?:https?|wss?):\\/\\/${MDNS_LOCAL_HOST}(?::\\d+)?(?![a-z0-9.-])`, 'i') },
   { label: 'preview port 8790', re: /:8790\b/ },
-  { label: 'tunnel/dev host', re: /https?:\/\/[^\x00-\x20]*(?:trycloudflare\.com|ngrok(?:-free)?\.(?:io|app))/i },
+  { label: 'tunnel/dev host', re: /(?:https?|wss?):\/\/[^\x00-\x20"'<>`]*(?:trycloudflare\.com|ngrok(?:-free)?\.(?:io|app))/i },
 ];
 
 const ALLOWED_URL_PREFIXES = ['http://www.w3.org/', 'https://www.w3.org/', 'http://www.apple.com/', 'https://www.apple.com/'];
+const THIRD_PARTY_BUNDLE_PREFIXES = [`${APP}/Capacitor_Capacitor.bundle/`];
+const TEXT_FILE_EXT_RE = /\.(html|htm|js|mjs|cjs|css|json|svg|webmanifest|txt|xml|plist|xcprivacy|strings|yaml|yml|toml|env|ini|cfg|conf|actionsdata)$/i;
 const APP_GROUP_RE = /^group\.com\.nickweseman\.liftlog(\.[A-Z0-9]+)?$/;
 
 function collectPlistStrings(value, prefix = '', out = []) {
@@ -52,18 +62,32 @@ function collectPlistStrings(value, prefix = '', out = []) {
   return out;
 }
 
-function findDevTextFindings(location, text) {
+function findDevTextFindings(location, text, { checkHardcodedUrls = true } = {}) {
   const hits = [];
   for (const { label, re } of DEV_TEXT_PATTERNS) {
     if (re.test(text)) hits.push(`${location} (${label})`);
   }
-  for (const m of text.matchAll(/https?:\/\/[^\s"'<>`]+/gi)) {
-    const url = m[0];
-    if (!ALLOWED_URL_PREFIXES.some((ok) => url.startsWith(ok))) {
-      hits.push(`${location} (hardcoded URL: ${url})`);
+  if (checkHardcodedUrls) {
+    for (const m of text.matchAll(/(?:https?|wss?):\/\/[^\s"'<>`]+/gi)) {
+      const url = m[0];
+      if (!ALLOWED_URL_PREFIXES.some((ok) => url.startsWith(ok))) {
+        hits.push(`${location} (hardcoded URL: ${url})`);
+      }
     }
   }
   return hits;
+}
+
+function decodeTextBuffer(buf) {
+  if (buf.length >= 2 && buf[0] === 0xff && buf[1] === 0xfe) {
+    return buf.subarray(2).toString('utf16le');
+  }
+  if (buf.length >= 2 && buf[0] === 0xfe && buf[1] === 0xff) {
+    const swapped = Buffer.from(buf.subarray(2));
+    swapped.swap16();
+    return swapped.toString('utf16le');
+  }
+  return buf.toString('utf8');
 }
 
 function findDevBinaryFindings(location, buf) {
@@ -155,6 +179,8 @@ export function inspectIpa(ipaPath, {
   const plists = {};
   const machOs = {};
   const embeddedEntitlements = {};
+  const scannedPlists = new Set();
+  const scannedExecutables = new Set();
   const binaryDevHits = [];
   const plistDevHits = [];
 
@@ -162,6 +188,7 @@ export function inspectIpa(ipaPath, {
     const info = readPlistSafe(target.path, target.name);
     plists[target.name] = info;
     if (!info) continue;
+    scannedPlists.add(`${target.path}/Info.plist`);
 
     checkEq(`${target.name} bundle ID`, info.CFBundleIdentifier, target.id);
     checkEq(`${target.name} minimum OS`, info.MinimumOSVersion, '27.0');
@@ -189,6 +216,7 @@ export function inspectIpa(ipaPath, {
       checkEq(`${target.name} built for arm64 device`, machO.archs.includes('arm64'), true);
       notes.push(`${target.name}: archs=${machO.archs.join(',')}, size=${(exeBuf.length / 1e6).toFixed(2)} MB, signed=${machO.hasCodeSignature}`);
       embeddedEntitlements[target.name] = findBundleEntitlements(zip, target.path, machO);
+      scannedExecutables.add(exePath);
       binaryDevHits.push(...findDevBinaryFindings(exePath, exeBuf));
     } catch (err) {
       record(`${target.name} Mach-O header valid`, false, err.message, 'valid Mach-O binary');
@@ -290,15 +318,28 @@ export function inspectIpa(ipaPath, {
   }
 
   const textDevHits = [...plistDevHits];
-  if (capRaw) textDevHits.push(...findDevTextFindings(`${APP}/capacitor.config.json`, capRaw.toString('utf8')));
-  const textExtRe = /\.(html|js|mjs|css|json|svg|webmanifest|txt|xml|plist)$/i;
   for (const name of zip.names) {
-    if (!name.startsWith(`${APP}/public/`) || name.endsWith('/')) continue;
-    if (!textExtRe.test(name)) continue;
+    if (!name.startsWith('Payload/') || name.endsWith('/')) continue;
+    if (scannedPlists.has(name) || scannedExecutables.has(name)) continue;
+    if (!TEXT_FILE_EXT_RE.test(name)) continue;
     const raw = zip.read(name);
-    if (raw) textDevHits.push(...findDevTextFindings(name, raw.toString('utf8')));
+    if (!raw) continue;
+    const checkHardcodedUrls = !THIRD_PARTY_BUNDLE_PREFIXES.some((prefix) => name.startsWith(prefix));
+    const isBinaryPlist = raw.length >= 8 && raw.subarray(0, 8).toString('ascii') === 'bplist00';
+    if (isBinaryPlist || /\.(plist|xcprivacy)$/i.test(name)) {
+      try {
+        const parsed = parsePlist(raw);
+        for (const [keyPath, str] of collectPlistStrings(parsed)) {
+          textDevHits.push(...findDevTextFindings(`${name}:${keyPath}`, str, { checkHardcodedUrls }));
+        }
+        continue;
+      } catch {
+        // Fall through to plain-text scan if the file is not a valid plist.
+      }
+    }
+    textDevHits.push(...findDevTextFindings(name, decodeTextBuffer(raw), { checkHardcodedUrls }));
   }
-  checkEq('no dev endpoints in web assets, capacitor config, or plists', textDevHits, []);
+  checkEq('no dev endpoints in bundle text files or plists', textDevHits, []);
   checkEq('no dev endpoints or debug hooks in executables', binaryDevHits, []);
 
   const frameworks = zip.has(`${APP}/Frameworks`) ? zip.listDir(`${APP}/Frameworks`) : [];
