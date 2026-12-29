@@ -4,6 +4,8 @@ Covers A2 to A8, plus B1, B2 and B4. Labels in **bold** are what the screens say
 
 ## Before the session, any time
 
+The iPhone needs iOS 27 and the Watch needs watchOS 27 (Series 9, Ultra 2, SE 3 or later).
+
 1. Install **Apple Devices** from the Microsoft Store and open it once. WatchBridge needs its service, and one
    user reported that the service runs only while the app is open.
 2. Download `watchbridge-windows.zip` from <https://github.com/AdminZachary/WatchBridge/releases/latest>, extract
