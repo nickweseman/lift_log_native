@@ -14,15 +14,18 @@ final class LiveActivityDriver {
     private var last: Task<Void, Never>?
 
     /// Updates run one after another, so an older one can never land last.
-    func show(_ session: RestSession) {
+    func show(_ session: RestSession, next: NextSet?) {
         let previous = last
         last = Task {
             await previous?.value
-            await apply(session)
+            await apply(session, next)
         }
     }
 
-    private func apply(_ session: RestSession) async {
+    /// Returns once everything shown so far has been handed to iOS.
+    func settled() async { await last?.value }
+
+    private func apply(_ session: RestSession, _ next: NextSet?) async {
         typealias RestActivity = Activity<RestActivityAttributes>
         let live = RestActivity.activities.first { $0.activityState == .active || $0.activityState == .stale }
         guard let timer = session.current else {
@@ -32,7 +35,7 @@ final class LiveActivityDriver {
         // Going stale at zero is what turns the display red while the app is suspended (see RestFace).
         let staleDate = timer.pausedAt == nil && timer.endsAt > .now ? timer.endsAt : nil
         let content = ActivityContent(
-            state: RestActivityAttributes.ContentState(timer: timer, banked: session.banked), staleDate: staleDate
+            state: RestActivityAttributes.ContentState(timer: timer, banked: session.banked, next: next), staleDate: staleDate
         )
         if let live {
             await live.update(content)

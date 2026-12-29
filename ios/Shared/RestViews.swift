@@ -1,0 +1,159 @@
+import ActivityKit
+import AppIntents
+import LiftLogCore
+import SwiftUI
+
+/// How the flip at zero works without waking the app:
+/// - `Text(date, style: .timer)` is drawn by the system: down to the date, then up from it.
+/// - the content goes stale exactly at zero, which makes the system redraw this view, now red.
+struct RestFace {
+    let timer: RestTimer
+    let banked: TimeInterval
+    let next: NextSet?
+    let isOver: Bool
+
+    init(_ state: RestActivityAttributes.ContentState, isStale: Bool) {
+        timer = state.timer
+        banked = state.banked
+        next = state.next
+        isOver = timer.isOver(at: .now) || (isStale && timer.pausedAt == nil)
+    }
+
+    var isPaused: Bool { timer.pausedAt != nil }
+    var color: Color { isOver ? Color(red: 1, green: 0.35, blue: 0.37) : Color(red: 0.73, green: 0.98, blue: 0.47) }
+    var background: Color { isOver ? Color(red: 0.23, green: 0.07, blue: 0.08) : .black }
+
+    var time: some View {
+        Group {
+            if let pausedAt = timer.pausedAt {
+                Text((isOver ? "+" : "")
+                    + clockText(isOver ? timer.overtime(at: pausedAt) : timer.remaining(at: pausedAt).rounded(.up)))
+            } else {
+                Text(timer.endsAt, style: .timer)
+            }
+        }
+        .monospacedDigit()
+        .multilineTextAlignment(.trailing)
+        .lineLimit(1)
+        .foregroundStyle(color)
+    }
+
+    var status: String {
+        if isPaused { return "Paused" }
+        if isOver { return "OVERTIME" }
+        return timer.kind == .warmup ? "Warm-up rest" : "Rest"
+    }
+
+    /// Session overtime, small. While a working rest is over it counts up along with it.
+    var total: some View {
+        HStack(spacing: 4) {
+            Text("Session overtime")
+            if isOver, timer.kind == .working, !isPaused {
+                Text(timer.endsAt.addingTimeInterval(-banked), style: .timer).frame(maxWidth: 60, alignment: .leading)
+            } else {
+                Text(clockText(banked + (timer.kind == .working ? timer.pausedAt.map(timer.overtime) ?? 0 : 0)))
+            }
+        }
+        .font(.caption)
+        .monospacedDigit()
+        .foregroundStyle(.secondary)
+    }
+}
+
+/// iPhone Lock Screen. iOS cuts off anything taller than 160 points.
+struct LockScreenRest: View {
+    let rest: RestFace
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(alignment: .center) {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(rest.timer.label).font(.headline).lineLimit(1)
+                    Text(rest.status).font(.caption).foregroundStyle(rest.color)
+                    rest.total
+                }
+                Spacer()
+                rest.time.font(.system(size: 40, weight: .bold)).frame(maxWidth: 150, alignment: .trailing)
+            }
+            RestControls(rest: rest)
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+    }
+}
+
+/// Buttons on the Lock Screen and in the expanded Dynamic Island.
+struct RestControls: View {
+    let rest: RestFace
+
+    var body: some View {
+        HStack(spacing: 6) {
+            if let next = rest.next {
+                Button(intent: AdjustRepsIntent(-1)) { Image(systemName: "minus") }.accessibilityLabel("Fewer reps")
+                Button(intent: AdjustRepsIntent(1)) { Image(systemName: "plus") }.accessibilityLabel("More reps")
+                Button(intent: LogSetIntent(next)) {
+                    Text("Log \(next.repsText)").frame(maxWidth: .infinity)
+                }
+                .tint(.green)
+                .accessibilityLabel("Log set, \(next.repsText) reps")
+            } else {
+                Spacer()
+            }
+            Button(intent: TogglePauseIntent()) { Image(systemName: rest.isPaused ? "play.fill" : "pause.fill") }
+                .accessibilityLabel(rest.isPaused ? "Resume" : "Pause")
+            Button(intent: ExtendRestIntent()) { Text("+30s") }
+        }
+        .font(.footnote.weight(.semibold))
+        .lineLimit(1)
+        .minimumScaleFactor(0.7)
+        .tint(.white)
+    }
+}
+
+/// Apple Watch Smart Stack: 152 x 69.5 points on the smallest Watch. Time first, then the exercise, then the
+/// buttons. Five would be too small to hit, so the last one is Pause while counting down and +30s once over.
+struct SmartStackRest: View {
+    let rest: RestFace
+
+    var body: some View {
+        VStack(spacing: 3) {
+            HStack(spacing: 4) {
+                Text(rest.timer.label).font(.system(size: 13, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.8)
+                Spacer(minLength: 0)
+                rest.time.font(.system(size: 28, weight: .bold)).minimumScaleFactor(0.6).frame(maxWidth: 82, alignment: .trailing)
+            }
+            .frame(maxHeight: .infinity)
+            HStack(spacing: 4) {
+                if let next = rest.next {
+                    button(AdjustRepsIntent(-1), "Fewer reps") { Image(systemName: "minus") }
+                    button(LogSetIntent(next), "Log set, \(next.repsText) reps", fill: .green, text: .black) {
+                        HStack(spacing: 2) { Image(systemName: "checkmark"); Text(next.repsText) }
+                    }
+                    .layoutPriority(1)
+                    button(AdjustRepsIntent(1), "More reps") { Image(systemName: "plus") }
+                }
+                if rest.isOver, !rest.isPaused {
+                    button(ExtendRestIntent(), "Add 30 seconds") { Text("+30") }
+                } else {
+                    button(TogglePauseIntent(), rest.isPaused ? "Resume" : "Pause") { Image(systemName: rest.isPaused ? "play.fill" : "pause.fill") }
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 4)
+    }
+
+    private func button<I: AppIntent>(_ intent: I, _ name: String, fill: Color = .white.opacity(0.2), text: Color = .white,
+                                      @ViewBuilder label: () -> some View) -> some View {
+        Button(intent: intent) {
+            label().font(.system(size: 13, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
+                .foregroundStyle(text)
+                .background(fill, in: .capsule)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(name)
+    }
+}

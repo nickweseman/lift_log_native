@@ -105,6 +105,17 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension: { NSExtensionPointIdentifier: com.apple.widgetkit-extension }
+  LiftLogTests:
+    type: bundle.unit-test
+    platform: iOS
+    sources: [ios/Tests]
+    dependencies:
+      - target: LiftLog
+      - package: LiftLogCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog.tests
+        GENERATE_INFOPLIST_FILE: YES
   LiftLogUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -118,9 +129,15 @@ targets:
 schemes:
   LiftLog:
     build:
-      targets: { LiftLog: all, LiftLogUITests: [test] }
+      targets: { LiftLog: all, LiftLogTests: [test], LiftLogUITests: [test] }
     test:
       targets: [LiftLogUITests]
+  LiftLogTests:
+    build:
+      targets: { LiftLog: all, LiftLogTests: [test] }
+    test:
+      targets: [LiftLogTests]
+      environmentVariables: { LIFTLOG_UNIT_TEST: "1" }
   LiftLogWatch:
     build:
       targets: { LiftLogWatch: all }

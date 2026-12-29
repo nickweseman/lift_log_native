@@ -17,6 +17,7 @@ final class WatchLink: NSObject {
     /// As last sent by the page, without pending events.
     private var workout: Workout
     private var lastSent: PhoneState?
+    private(set) var lastFromWatch: Date?
     private var background = UIBackgroundTaskIdentifier.invalid
 
     private static let journalKey = "watchJournal", workoutKey = "workout"
@@ -89,7 +90,10 @@ final class WatchLink: NSObject {
         if journal.pending.isEmpty { endBackground() }
     }
 
-    // MARK: From the Watch
+    /// Today's workout including events the page has not saved yet.
+    var shownWorkout: Workout { state(rest: RestSession()).workout }
+
+    // MARK: From the Watch, or the same kind of event from the Live Activity, notification or Shortcuts
 
     func receive(_ events: [WatchEvent]) {
         var next = state(rest: currentRest())
@@ -98,7 +102,7 @@ final class WatchLink: NSObject {
         new.forEach { next.apply($0) }
         save()
         beginBackground()
-        PageHost.controller.loadViewIfNeeded() // the app may have been started just for this, with no screen
+        PageHost.load() // the app may have been started just for this, with no screen
         setRest(next.rest) // also tells the page, which then saves the events
     }
 
@@ -118,7 +122,9 @@ final class WatchLink: NSObject {
     }
 
     private func handle(_ message: ReceivedMessage) {
-        receive(WatchMessage.decode([WatchEvent].self, from: message.values[WatchMessage.eventsKey]) ?? [])
+        let events = WatchMessage.decode([WatchEvent].self, from: message.values[WatchMessage.eventsKey]) ?? []
+        lastFromWatch = events.last?.at ?? lastFromWatch
+        receive(events)
         message.reply?(self.message(state(rest: currentRest())) ?? [:])
     }
 }

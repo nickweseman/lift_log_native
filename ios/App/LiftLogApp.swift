@@ -7,11 +7,15 @@ struct LiftLogApp: App {
 
     var body: some Scene {
         WindowGroup {
-            WebScreen()
+            screen
                 .ignoresSafeArea()
                 .background(Color(red: 0.063, green: 0.071, blue: 0.094))
                 .preferredColorScheme(.dark)
         }
+    }
+
+    @ViewBuilder private var screen: some View {
+        if PageHost.isUnitTest { Color.black } else { WebScreen() }
     }
 }
 
@@ -33,6 +37,17 @@ private struct WebScreen: UIViewControllerRepresentable {
 @MainActor
 enum PageHost {
     static let controller = BridgeViewController()
+
+    static func load() {
+        if !isUnitTest { controller.loadViewIfNeeded() }
+    }
+
+    #if DEBUG
+    /// Unit tests supply their own workout; the page would replace it.
+    static let isUnitTest = ProcessInfo.processInfo.environment["LIFTLOG_UNIT_TEST"] == "1"
+    #else
+    static let isUnitTest = false
+    #endif
 }
 
 final class BridgeViewController: CAPBridgeViewController {

@@ -1,0 +1,8 @@
+# The same app without its Watch app, for SideStore: xcodegen --spec project.phone-only.yml
+include: [project.yml]
+targets:
+  LiftLog:
+    dependencies:REPLACE:
+      - package: LiftLogCore
+      - package: Capacitor
+      - target: LiftLogWidget

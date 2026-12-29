@@ -1,6 +1,6 @@
 import Foundation
 
-/// A tap on the Watch. The id makes delivery safe to repeat: each id is acted on once.
+/// A tap outside the web page: on the Watch, the Live Activity, the notification or in Shortcuts. The id makes delivery safe to repeat: each id is acted on once.
 public struct WatchEvent: Codable, Hashable, Sendable, Identifiable {
     public enum Kind: String, Codable, Sendable { case log, undo, pick }
 
@@ -28,12 +28,11 @@ public struct WatchEvent: Codable, Hashable, Sendable, Identifiable {
     }
 }
 
-/// On the phone: Watch events received, and those the web page has not saved into the workout data yet.
+/// On the phone: such events received, and those the web page has not saved into the workout data yet.
 /// The page may be asleep when an event arrives, so they wait here (on disk) until it confirms them.
 public struct WatchJournal: Codable, Sendable {
     public private(set) var handled: [UUID] = []
     public private(set) var pending: [WatchEvent] = []
-    public private(set) var lastAt: Date?
     public static let kept = 200
 
     public init() {}
@@ -44,7 +43,6 @@ public struct WatchJournal: Codable, Sendable {
         handled.insert(event.id, at: 0)
         handled = Array(handled.prefix(Self.kept))
         pending.append(event)
-        lastAt = event.at
         return true
     }
 
