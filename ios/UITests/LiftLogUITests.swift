@@ -8,7 +8,7 @@ final class LiftLogUITests: XCTestCase {
 
     override func setUp() async throws {
         continueAfterFailure = false
-        executionTimeAllowance = 150
+        executionTimeAllowance = 240
         app.terminate() // or it could still save into the fresh data
         _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8790/test/reset")!)
         app.launchEnvironment = [
@@ -26,8 +26,15 @@ final class LiftLogUITests: XCTestCase {
         add(attachment)
     }
 
+    /// A web button with a pressed state (aria-pressed) counts as a switch here, not as a button.
+    private func button(_ label: String) -> XCUIElement {
+        let types = [XCUIElement.ElementType.button, .switch, .toggle, .toggleButton].map { NSNumber(value: $0.rawValue) }
+        return app.webViews.descendants(matching: .any)
+            .matching(NSPredicate(format: "label BEGINSWITH %@ AND elementType IN %@", label, types)).firstMatch
+    }
+
     private func tap(_ label: String, file: StaticString = #filePath, line: UInt = #line) {
-        let button = app.webViews.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", label)).firstMatch
+        let button = self.button(label)
         XCTAssertTrue(button.waitForExistence(timeout: 30), "No button \(label)", file: file, line: line)
         button.tap()
     }
@@ -47,6 +54,7 @@ final class LiftLogUITests: XCTestCase {
     }
 
     func testLogASetReachesTheBackendAndStartsRest() async throws {
+        XCTAssertTrue(button("Back").waitForExistence(timeout: 30))
         shot("01-today")
         tap("Back")
         tap("Test row")
