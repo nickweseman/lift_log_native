@@ -34,4 +34,9 @@ npm test
 
 ## Latest verified Linux CI run
 
-- Pending initial push verification (updated once the Linux workflow run completes).
+- **Linux CI run:** [52637000961](https://github.com/nickweseman/lift_log_native/actions/runs/52637000961) (job `ipa-inspect` on `ubuntu-latest`, 10s, **PASS**, 2026-12-29)
+- **Source iOS build run:** [52616980388](https://github.com/nickweseman/lift_log_native/actions/runs/52616980388) (`master` @ `f381010`)
+- **Artifacts inspected:**
+  - `LiftLog-ipa` (artifact ID `18185901134`) → `LiftLog.ipa`: **PASS (70/70 assertions passed)** — phone (`1.22 MB`), widget (`0.35 MB`), Watch (`0.38 MB`), and complication (`0.29 MB`) all `arm64`, `MinimumOSVersion: "27.0"`, `NSSupportsLiveActivities: true`, `WKBackgroundModes: ["physical-therapy"]`, unsigned (`CODE_SIGNING_ALLOWED=NO`, zero provisioning profiles) with Watch & Complication App Groups (`group.com.nickweseman.liftlog`) verified in `project.yml`, `loggingBehavior: "none"`, zero dev endpoints or debug hooks.
+  - `LiftLog-phone-only` (artifact ID `18185088952`) → `LiftLog-phone-only.ipa`: **PASS (45/45 assertions passed)** — `Watch/` folder absent, phone + widget `arm64`, `MinimumOSVersion: "27.0"`, `NSSupportsLiveActivities: true`, zero provisioning profiles, zero dev endpoints.
+- **Uploaded report artifact:** `ipa-inspection-report` (on run `52637000961`).
