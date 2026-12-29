@@ -17,7 +17,8 @@ is unchanged and stays the backup; both use the same workout data.
 
 ## Build
 
-There is no Mac: every push builds on GitHub Actions (`.github/workflows/ios.yml`), in four parallel jobs:
+There is no Mac: everything builds on GitHub Actions. `tests.yml` runs on Linux at every push; `ios.yml` runs on
+Mac runners when `master` changes, and can be started by hand (Actions → iOS → Run workflow).
 
 - `web`: tests of the web additions and the sync contract
 - `core`: tests of the timer rules
