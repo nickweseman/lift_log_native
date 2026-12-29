@@ -1,28 +1,14 @@
 #!/bin/bash
 # macOS CI only. Runs the phone app and the Watch app in two paired simulators with invented data: the Watch
 # logs two sets and undoes the second (TestScript in ios/Watch/Debug.swift); the backend must end up with
-# exactly the first. Usage: pair-test.sh <phone app> <watch app> <phone sim name> <watch sim name>
+# exactly the first. Usage: pair-test.sh <phone app> <watch app> <OS version> <phone sim name> <watch sim name>
 set -uo pipefail
 mkdir -p build/shots
-# Simulator commands sometimes never return. Each is written to the log before it runs, has a time limit in
-# seconds, and logs its exit code (142 = ran out of time), so a hang shows exactly where it is.
-say() { echo "$(date +%T) $*" >&2; }
-limit() {
-  perl -e '$s = shift; $p = fork; if (!$p) { exec @ARGV; exit 127 }
-    $SIG{ALRM} = sub { kill 9, $p; exit 142 }; alarm $s; waitpid $p, 0; exit($? & 127 ? 128 + ($? & 127) : $? >> 8)' "$@"
-}
-run() {
-  local seconds=$1 code; shift
-  say "+ $* (limit ${seconds}s)"
-  limit "$seconds" "$@"; code=$?
-  say "  exit $code: $*"
-  return $code
-}
-fail() { say "FAIL  $*"; status; exit 1; }
+. "$(dirname "$0")/sim.sh"
+fail() { say "FAIL  $*"; load; status; exit 1; }
 status() { run 30 xcrun simctl list pairs >&2; run 30 xcrun simctl list devices booted >&2; }
-find_sim() { limit 60 xcrun simctl list devices available | grep -m1 -F "    $1 (" | grep -oE '[0-9A-F-]{36}'; }
-say "+ find the simulators '$3' and '$4'"
-phone=$(find_sim "$3"); watch=$(find_sim "$4")
+say "+ find the simulators '$4' and '$5' on $3"
+phone=$(find_sim "iOS $3" "$4"); watch=$(find_sim "watchOS $3" "$5")
 say "phone ${phone:-not found}, watch ${watch:-not found}"
 [ -n "$phone" ] && [ -n "$watch" ] || fail "simulator missing"
 pairs=$(run 60 xcrun simctl list pairs); echo "$pairs"

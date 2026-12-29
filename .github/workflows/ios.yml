@@ -136,22 +136,15 @@ jobs:
       - name: Watch screenshots (40 mm, the smallest)
         timeout-minutes: 7
         run: |
-          mkdir -p build/shots
-          id=$(xcrun simctl list devices available | grep -m1 -F 'SE 3 (40mm)' | grep -oE '[0-9A-F-]{36}')
-          xcrun simctl bootstatus "$id" -b > /dev/null
-          xcrun simctl install "$id" build/LiftLogWatch/Build/Products/Debug-watchsimulator/LiftLogWatch.app
-          for demo in rest:95 rest:-42 sides picker complication; do
-            SIMCTL_CHILD_LIFTLOG_DEMO=$demo xcrun simctl launch --terminate-running-process "$id" com.nickweseman.liftlog.watchkitapp
-            sleep 5
-            xcrun simctl io "$id" screenshot "build/shots/watch-${demo/:/_}.png"
-          done
-          xcrun simctl shutdown "$id"
+          bash scripts/watch-shots.sh build/LiftLogWatch/Build/Products/Debug-watchsimulator/LiftLogWatch.app \
+            27.2 'Apple Watch SE 3 (40mm)' 2>&1 | tee build/watch-shots.log
+          exit ${PIPESTATUS[0]}
       - name: Watch and phone together (paired simulators)
         if: always()
         timeout-minutes: 20
         run: |
           bash scripts/pair-test.sh build/LiftLog/Build/Products/Debug-iphonesimulator/LiftLog.app \
-            build/LiftLogWatch/Build/Products/Debug-watchsimulator/LiftLogWatch.app 'iPhone 18 Pro' 'Apple Watch Series 12 (46mm)' 2>&1 | tee build/pair.log
+            build/LiftLogWatch/Build/Products/Debug-watchsimulator/LiftLogWatch.app 27.2 'iPhone 18 Pro' 'Apple Watch Series 12 (46mm)' 2>&1 | tee build/pair.log
           exit ${PIPESTATUS[0]}
       - uses: actions/upload-artifact@v7
         if: always()

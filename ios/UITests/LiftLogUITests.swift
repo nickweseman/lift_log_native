@@ -28,7 +28,7 @@ final class LiftLogUITests: XCTestCase {
 
     /// A web button with a pressed state (aria-pressed) counts as a switch here, not as a button.
     private func button(_ label: String) -> XCUIElement {
-        let types = [XCUIElement.ElementType.button, .switch, .toggle, .toggleButton].map { NSNumber(value: $0.rawValue) }
+        let types = [XCUIElement.ElementType.button, .switch, .toggle].map { NSNumber(value: $0.rawValue) }
         return app.webViews.descendants(matching: .any)
             .matching(NSPredicate(format: "label BEGINSWITH %@ AND elementType IN %@", label, types)).firstMatch
     }
