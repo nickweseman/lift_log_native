@@ -88,3 +88,6 @@ body.resting .app {
 .buildmark {
   text-align: center;
 }
+.savebtn {
+  margin-top: 10px;
+}

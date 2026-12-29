@@ -16,23 +16,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
         with: { node-version: 24 }
       - run: npm test
 
-  core:
-    runs-on: xcode-27
+  core: # needs no iOS 27, and macos-26 machines are easier to get than xcode-27 ones
+    runs-on: macos-26
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: swift test --package-path Core
 
   ipa:
     runs-on: xcode-27
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Generate the project
         run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
       - name: Build without signing
@@ -47,7 +49,7 @@ jobs:
           cp -R build/LiftLog.xcarchive/Products/Applications/LiftLog.app build/ipa/Payload/
           (cd build/ipa && zip -qry ../LiftLog.ipa Payload)
           node scripts/inspect-ipa.mjs build/LiftLog.ipa "${GITHUB_SHA::7}" | tee build/ipa-report.txt
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: LiftLog-ipa
           path: |
@@ -59,7 +61,7 @@ jobs:
     runs-on: xcode-27
     timeout-minutes: 40
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Generate the project
         run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
       - name: Phone tests with screenshots
@@ -87,7 +89,7 @@ jobs:
       - name: Collect screenshots
         if: always()
         run: xcrun xcresulttool export attachments --path build/phone.xcresult --output-path build/shots || true
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: simulator
