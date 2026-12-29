@@ -36,6 +36,16 @@ private func sample(current: String? = "a") -> PhoneState {
     #expect(sided.next(in: sample(current: "b").workout)?.repsText == "7/8")
 }
 
+@Test func anEditIsForgottenOnceItsSetIsLogged() throws {
+    let before = sample()
+    var after = before, quick = QuickLog()
+    quick.adjust(by: 2, in: before.workout)
+    #expect(quick.forgetOldEdit(in: before.workout) == false)
+    after.apply(try #require(quick.event(in: before.workout, at: t0)))
+    #expect(quick.forgetOldEdit(in: after.workout))
+    #expect(quick.next(in: before.workout)?.reps == 8) // the same set in the next workout: planned reps again
+}
+
 @Test func aRepeatedOrLateTapLogsNothing() throws {
     var s = sample()
     let quick = QuickLog()

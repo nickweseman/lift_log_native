@@ -116,6 +116,9 @@ struct RestControls: View {
 struct SmartStackRest: View {
     let rest: RestFace
 
+    /// Fixed for the small buttons, so Log gets the rest of the row. Alone, the last button fills it.
+    private var side: CGFloat? { rest.next == nil ? nil : 28 }
+
     var body: some View {
         VStack(spacing: 3) {
             HStack(spacing: 4) {
@@ -126,17 +129,16 @@ struct SmartStackRest: View {
             .frame(maxHeight: .infinity)
             HStack(spacing: 4) {
                 if let next = rest.next {
-                    button(AdjustRepsIntent(-1), "Fewer reps") { Image(systemName: "minus") }
+                    button(AdjustRepsIntent(-1), "Fewer reps", width: 28) { Image(systemName: "minus") }
                     button(LogSetIntent(next), "Log set, \(next.repsText) reps", fill: .green, text: .black) {
                         HStack(spacing: 2) { Image(systemName: "checkmark"); Text(next.repsText) }
                     }
-                    .layoutPriority(1)
-                    button(AdjustRepsIntent(1), "More reps") { Image(systemName: "plus") }
+                    button(AdjustRepsIntent(1), "More reps", width: 28) { Image(systemName: "plus") }
                 }
                 if rest.isOver, !rest.isPaused {
-                    button(ExtendRestIntent(), "Add 30 seconds") { Text("+30") }
+                    button(ExtendRestIntent(), "Add 30 seconds", width: side) { Text("+30") }
                 } else {
-                    button(TogglePauseIntent(), rest.isPaused ? "Resume" : "Pause") { Image(systemName: rest.isPaused ? "play.fill" : "pause.fill") }
+                    button(TogglePauseIntent(), rest.isPaused ? "Resume" : "Pause", width: side) { Image(systemName: rest.isPaused ? "play.fill" : "pause.fill") }
                 }
             }
         }
@@ -145,13 +147,14 @@ struct SmartStackRest: View {
         .padding(.vertical, 4)
     }
 
-    private func button<I: AppIntent>(_ intent: I, _ name: String, fill: Color = .white.opacity(0.2), text: Color = .white,
+    private func button<I: AppIntent>(_ intent: I, _ name: String, width: CGFloat? = nil, fill: Color = .white.opacity(0.2), text: Color = .white,
                                       @ViewBuilder label: () -> some View) -> some View {
         Button(intent: intent) {
             label().font(.system(size: 13, weight: .bold)).lineLimit(1).minimumScaleFactor(0.7)
                 .frame(maxWidth: .infinity, minHeight: 28, maxHeight: 28)
                 .foregroundStyle(text)
                 .background(fill, in: .capsule)
+                .frame(width: width)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(name)

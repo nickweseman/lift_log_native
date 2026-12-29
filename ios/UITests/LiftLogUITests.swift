@@ -9,6 +9,8 @@ final class LiftLogUITests: XCTestCase {
     override func setUp() async throws {
         continueAfterFailure = false
         executionTimeAllowance = 150
+        app.terminate() // or it could still save into the fresh data
+        _ = try await URLSession.shared.data(from: URL(string: "http://127.0.0.1:8790/test/reset")!)
         app.launchEnvironment = [
             "LIFTLOG_TEST_SERVER": "http://127.0.0.1:8790",
             "LIFTLOG_TEST_CODE": "test-only-sync-code-0001",

@@ -78,6 +78,7 @@ final class RestController {
 
     /// A timer test logs nothing, so it offers no set.
     private func showNext() {
+        if quick.forgetOldEdit(in: watch.shownWorkout) { saveQuick() }
         shownNext = next
         let offered = session.current?.kind == .test ? nil : shownNext
         activity.show(session, next: offered)
@@ -94,8 +95,12 @@ final class RestController {
 
     func adjustReps(by change: Int) {
         quick.adjust(by: change, in: watch.shownWorkout)
-        if let data = try? JSONEncoder().encode(quick) { UserDefaults.standard.set(data, forKey: Self.quickKey) }
+        saveQuick()
         showNext()
+    }
+
+    private func saveQuick() {
+        if let data = try? JSONEncoder().encode(quick) { UserDefaults.standard.set(data, forKey: Self.quickKey) }
     }
 
     /// Rest for the current exercise, or the given seconds. Returns the exercise's name.

@@ -58,6 +58,11 @@ export function serve({ port = 0, store, staticDir } = {}) {
   store ||= memoryStore({ 'shared-workout-database': JSON.stringify(sampleState()) });
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/test/reset') {
+      store.map.clear();
+      store.map.set('shared-workout-database', JSON.stringify(sampleState()));
+      return res.writeHead(204).end();
+    }
     if (url.pathname === '/api/sync') {
       const chunks = [];
       for await (const c of req) chunks.push(c);

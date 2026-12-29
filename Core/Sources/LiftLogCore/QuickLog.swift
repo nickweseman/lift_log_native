@@ -42,6 +42,14 @@ public struct QuickLog: Codable, Sendable {
         edited = next
     }
 
+    /// An edit is for one set. Once that set is no longer the next one, forget it, or it would come back the next
+    /// time this set number is due, even in another workout. Returns whether there was one to forget.
+    public mutating func forgetOldEdit(in workout: Workout) -> Bool {
+        guard let edited, next(in: workout)?.isSameSet(as: edited) != true else { return false }
+        self.edited = nil
+        return true
+    }
+
     /// `exercise` and `set` are what the tapped button was showing. If that set is no longer the next one, the
     /// tap was a repeat or came late, and nothing is logged. Shortcuts passes neither.
     public func event(exercise: String? = nil, set: Int? = nil, reps: Int? = nil, in workout: Workout, at now: Date) -> WatchEvent? {
