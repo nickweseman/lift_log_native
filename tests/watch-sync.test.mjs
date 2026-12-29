@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { loadApp, settle } from './helpers.mjs';
+import { sampleState } from '../server/mock-server.mjs';
+
+const watch = async (app, ...events) => {
+  app.run(`Capacitor.Plugins.LiftLogNative.fromWatch(...${JSON.stringify(events)})`);
+  await settle();
+};
+const log = (id, exercise, set, reps, extra) => ({ id, kind: 'log', exercise, set, reps, at: 1, ...extra });
+const undo = (id, exercise, set, undoes) => ({ id, kind: 'undo', exercise, set, undoes, at: 2 });
+const seen = (app) => app.json('Capacitor.Plugins.LiftLogNative.workout');
+const loggedReps = (app, id) => (app.cloud().session.sets[id] || []).filter((r) => r.logged).map((r) => r.reps);
+
+test('a set logged on the Watch reaches the backend with its weight and reps', async () => {
+  const app = await loadApp();
+  await watch(app, log('w1', 't1', 0, 11));
+  const row = app.cloud().session.sets.t1[0];
+  assert.deepEqual([row.logged, row.reps, row.weight], [true, 11, 50]);
+  assert.equal(app.cloud().category, 'Back');
+  assert.equal(app.calls('startRest').length, 0); // Swift started the rest already
+  assert.deepEqual(app.json('native.pending'), []); // confirmed
+});
+
+test('the same Watch event delivered again, or after a restart, counts once', async () => {
+  const app = await loadApp();
+  await watch(app, log('w1', 't1', 0, 11));
+  const again = await loadApp({
+    data: app.cloud(),
+    storage: Object.fromEntries(app.values),
+    boot: { server: 'https://liftlog.test', code: 'test-only-sync-code-0001', state: { pending: [log('w1', 't1', 0, 11)] } },
+  });
+  await again.upload();
+  assert.deepEqual(loggedReps(again, 't1'), [11]);
+});
+
+test('undo from the Watch removes exactly that set', async () => {
+  const app = await loadApp();
+  app.run("openEx('t1'); toggle('t1', 0)");
+  await watch(app, log('w1', 't1', 0, 9), log('w2', 't1', 2, 7)); // row 0 is taken: w1 lands on row 1
+  assert.deepEqual(app.json("sets('t1').map((r) => r.logged)"), [true, true, true]);
+  await watch(app, undo('u1', 't1', 0, 'w1'));
+  assert.deepEqual(app.json("sets('t1').map((r) => r.logged)"), [true, false, true]);
+  await app.upload();
+  assert.deepEqual(app.cloud().session.sets.t1.map((r) => r.logged), [true, false, true]);
+  assert.deepEqual(seen(app).logged.map((l) => l.set), [0, 2]);
+});
+
+test('a whole workout from the Watch: every set, one past the planned rows, right and left reps', async () => {
+  const data = sampleState();
+  data.exercises[2].repsRL = true;
+  const app = await loadApp({ data });
+  for (let i = 0; i < 4; i++) await watch(app, log('a' + i, 't1', i, 10 - i));
+  await watch(app, { id: 'p', kind: 'pick', exercise: 't3', at: 1 }, log('b0', 't3', 0, 12, { repsL: 11 }));
+  await app.upload();
+  assert.deepEqual(loggedReps(app, 't1'), [10, 9, 8, 7]);
+  assert.deepEqual([app.cloud().session.sets.t3[0].reps, app.cloud().session.sets.t3[0].repsL], [12, 11]);
+  assert.equal(seen(app).current, 't3');
+  app.run('finish()');
+  await app.upload();
+  assert.equal(app.cloud().history[0].sets.t1.length, 4);
+  assert.equal(seen(app).current, undefined);
+  assert.deepEqual(seen(app).logged, []);
+});
+
+test('what the Watch is told: order, weights, rest targets; and none of it is uploaded', async () => {
+  const data = sampleState();
+  data.exercises.push(
+    { id: 't5', name: 'Assisted pull-up', group: 'Back', groups: ['Back'], machine: '', weight: '30', notes: 'private note' },
+    { id: 't6', name: 'Test squat', group: 'Legs', groups: ['Shoulders & Legs'], machine: 'M', weight: '70', plateLoaded: true, notes: '' },
+    { id: 't7', name: 'Plank', group: 'Abs', groups: ['Chest & Abs'], machine: '', weight: '', notes: '' },
+    { id: 't8', name: 'Old', group: 'Back', groups: ['Back'], machine: '', weight: '', notes: '', archived: true },
+  );
+  const app = await loadApp({ data });
+  const sent = seen(app), by = (id) => sent.exercises.find((e) => e.id === id);
+  assert.equal(by('t1').sets[0].weight, '50 lb');
+  assert.equal(by('t5').sets[0].weight, '30 lb assist');
+  assert.equal(by('t6').sets[0].weight, '45 + 25 / side');
+  assert.equal(by('t6').name, 'Test squat · M');
+  assert.equal(by('t7').sets[0].weight, '');
+  assert.equal(by('t8'), undefined);
+  assert.deepEqual([by('t1').restSeconds, by('t3').restSeconds], [150, 120]);
+  assert.ok(!JSON.stringify(sent).includes('private note'));
+  assert.deepEqual(app.json('state.session.sets'), {}); // looking added no rows
+});
+
+test('phone changes reach the Watch: set logged, weight, rest target, exercise opened', async () => {
+  const app = await loadApp();
+  app.run("openEx('t2')");
+  await settle();
+  assert.equal(seen(app).current, 't2');
+  app.run("change('t2', 1, 'weight', 5); toggle('t2', 0); changeRest('t2', 1)");
+  await settle();
+  const e = seen(app).exercises.find((x) => x.id === 't2');
+  assert.deepEqual(e.sets.map((s) => [s.weight, s.logged]), [['50 lb', true], ['55 lb', false], ['50 lb', false]]);
+  assert.equal(e.restSeconds, 165);
+  assert.deepEqual(seen(app).logged, [{ exercise: 't2', set: 0 }]);
+  app.run("toggle('t2', 0)");
+  await settle();
+  assert.deepEqual(seen(app).logged, []);
+});
+
+// The page may have slept for days with the web app used meanwhile.
+const olderPage = async (hidden) => {
+  const app = await loadApp({ now: '2026-03-04T12:00:00.000Z' });
+  await app.upload(); // a new device adds the built-in exercises to the cloud copy first
+  const newer = app.cloud();
+  newer.history = [{ id: 'web-1', date: '2026-03-05T12:00:00.000Z', category: 'Back', sets: { t2: [{ weight: 5, reps: 5, logged: true }] }, notes: {}, orders: {} }];
+  app.store.map.set('shared-workout-database', JSON.stringify(newer));
+  app.run(`setNow('2026-03-06T12:00:00.000Z'); document.hidden = ${hidden}`);
+  return app;
+};
+
+test('a Watch set never overwrites a workout saved in the web app meanwhile', async () => {
+  const app = await olderPage(true);
+  await watch(app, log('w1', 't1', 0, 8));
+  assert.equal(app.cloud().history[0]?.id, 'web-1');
+  assert.deepEqual(loggedReps(app, 't1'), [8]);
+});
+
+test('offline in the background: the set waits with Swift, then is saved', async () => {
+  const app = await olderPage(true);
+  app.run("var online = Capacitor.Plugins.LiftLogNative.realFetch; Capacitor.Plugins.LiftLogNative.realFetch = async () => { throw Error('offline'); }");
+  await watch(app, log('w1', 't1', 0, 8));
+  assert.equal(app.json('native.pending').length, 1);
+  assert.equal(app.run('dirty'), false);
+  app.run('Capacitor.Plugins.LiftLogNative.realFetch = online; drainWatch()');
+  await settle();
+  assert.equal(app.json('native.pending').length, 0);
+  assert.equal(app.cloud().history[0]?.id, 'web-1');
+  assert.deepEqual(loggedReps(app, 't1'), [8]);
+});
+
+test('a set for a deleted exercise is reported and does not block the next one', async () => {
+  const app = await loadApp();
+  await watch(app, log('w1', 'gone', 0, 8), log('w2', 't1', 0, 8));
+  assert.match(app.html('toast'), /was not saved/);
+  assert.deepEqual(loggedReps(app, 't1'), [8]);
+  assert.deepEqual(app.json('native.pending'), []);
+});

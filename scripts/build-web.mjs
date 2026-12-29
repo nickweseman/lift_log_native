@@ -22,7 +22,8 @@ export function nativeIndex(html, { preview = false } = {}) {
   return insertBefore(
     html,
     '<script src="js/main.js"></script>',
-    '<script src="native/rest-rules.js"></script>\n    <script src="native/native-ui.js"></script>\n    ',
+    '<script src="native/rest-rules.js"></script>\n    <script src="native/native-ui.js"></script>\n    ' +
+      '<script src="native/watch-sync.js"></script>\n    ',
   );
 }
 
