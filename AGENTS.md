@@ -10,8 +10,12 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 - Everything in the spec is written: phone app, Live Activity, Watch logger with complication, and the phone-only
   fallback (Revision 5). **Nothing has run on a real device.**
-- Tests: 22 web (`npm test`), 33 shared rules (`Core`), 6 intent tests and 3 UI tests in the iPhone simulator, one
+- Tests: 36 Node (`npm test`: 22 web, 2 simulator script, 12 IPA inspection), 34 shared rules (`Core`), 6 intent tests and 3 UI tests in the iPhone simulator, one
   scripted run of phone and Watch together in paired simulators.
+- Linux IPA static inspection: `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` and
+  `scripts/ipa-parsers.mjs` on `ubuntu-latest` (no macOS runner) against built unsigned IPAs, asserting bundle IDs,
+  embedded Watch app, entitlements/capabilities, Info.plist keys, minimum OS, and no dev endpoints (see
+  `docs/ipa-inspection.md`). Real-device criteria stay UNVERIFIED.
 - All of it is on branch `ci-split`, not merged to `master`. **The Swift written after commit 2292375 (Watch logger,
   complication, intents, notification, Shortcuts) has never been compiled.** Only `Core` and the web part have run.
 
@@ -71,6 +75,9 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 - **Complication.** Gets its state through an App Group whose name is derived from the signed bundle ID. No group:
   it shows only the name and opens the app.
 - **Phone-only build.** `project.phone-only.yml` drops the Watch app from the same project.
+- **IPA static inspection.** `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` (using pure Node.js
+  ZIP, plist, Mach-O, and `project.yml` parsers in `scripts/ipa-parsers.mjs`) on `ubuntu-latest` and fails the job on
+  any named assertion failure. Details and verified runs are recorded in `docs/ipa-inspection.md`.
 
 ## Rules (do not regress)
 
