@@ -64,6 +64,7 @@ final class LiftLogUITests: XCTestCase {
         shot("02-warmup")
         var text = try await cloud()
         XCTAssertFalse(text.contains("\"logged\":true"), "A warm-up was logged as a set")
+        app.webViews.firstMatch.swipeUp() // the rest bar covers the first set until the page is scrolled
         tap("Complete set")
         XCTAssertTrue(app.webViews.buttons["Pause"].waitForExistence(timeout: 10))
         for _ in 0..<15 where !text.contains("\"logged\":true") {

@@ -10,14 +10,14 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 - Everything in the spec is written: phone app, Live Activity, Watch logger with complication, and the phone-only
   fallback (Revision 5). **Nothing has run on a real device.**
-- Tests: 22 web (`npm test`), 33 shared rules (`Core`), 6 intent tests and 3 UI tests in the iPhone simulator, one
+- Tests: 24 web (`npm test`), 33 shared rules (`Core`), 6 intent tests and 3 UI tests in the iPhone simulator, one
   scripted run of phone and Watch together in paired simulators.
-- All of it is on branch `ci-split`, not merged to `master`. **The Swift written after commit 2292375 (Watch logger,
-  complication, intents, notification, Shortcuts) has never been compiled.** Only `Core` and the web part have run.
+- All of it is on `master` (f381010, PR #2) and compiles. iOS run 52616980388 on that commit: `ipa` passed;
+  `watch-simulator` and `phone-simulator` failed. Both fixes are on `mc/issue-3`; the PR for issue 3 has the results.
 
 | Criterion | Result | Evidence |
 | --- | --- | --- |
-| A1 unsigned IPA from CI | PASS for the first version | run 52559584320, commit 2292375; full app: run 52566334050 pending |
+| A1 unsigned IPA from CI | PASS | run 52616980388, commit f381010, `ipa-report.txt` |
 | A2 to A8 | UNVERIFIED | device checklist |
 | A9 signing and renewal in README | PARTLY | from WatchBridge's source and docs; observed behavior after installing |
 | B1, B2 set saved, rest at the exercise's target | web tests PASS (real sync handler, invented data) | on the phone: UNVERIFIED |
@@ -29,22 +29,20 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 | C6 automatic renewal | FAIL with WatchBridge v0.1.10 | it does not renew apps that contain a Watch app |
 | F1 Smart Stack layout | pending | screenshots from `IntentTests` |
 | F2 Live Activity buttons, F3 zero notification, F4 Shortcuts | log, reps and +30s rules PASS in `Core` | intent and UI tests pending; devices UNVERIFIED |
-| F5 phone-only IPA without a Watch app | pending | `phone-only-report.txt` from the `ipa` job |
+| F5 phone-only IPA without a Watch app | PASS | run 52616980388, `phone-only-report.txt` |
 
 ## Where work picks up next
 
-1. **Watch CI run 52566334050** (workflow iOS, branch `ci-split`; commit message starts "Phone-only fallback").
-   Jobs: `ipa`, `phone-simulator`, `watch-simulator`. They were still queued at 16:43 UTC on 2026-12-29. If GitHub gave
-   up on them ("not acquired by Runner"): `gh run rerun 52566334050 --failed`. Watch in the background, not by hand:
-   `gh run view 52566334050 --json status,jobs --jq '.status,(.jobs[]|"\(.name) \(.status) \(.conclusion)")'`
-2. Expect compile errors; fix them on `ci-split`. A failed job's log:
-   `gh api --allow-escape-sequences repos/nickweseman/lift_log_native/actions/jobs/<job id>/logs`, filter for `error:`.
-3. `gh run download <run> -D build/ci`, then check both IPA reports, look at every screenshot (Smart Stack at 40 and
-   44 mm, Lock Screen at most 160 points tall, Dynamic Island, notification, Watch at 40 mm, complication) and
-   `pair.log`. The first version's phone UI tests hung for over 10 minutes with no output; time limits were added since.
-4. Fill in the table above, merge `ci-split` into `master`, push, and report the build sha with PASS/FAIL/UNVERIFIED.
-5. The owner then runs `docs/device-session.md` once USB works. Fix what fails; retest only that.
-6. Owner's decision after that: weekly reinstall by hand, phone-only with SideStore, or $99/year
+1. **Issue 3** (branch `mc/issue-3`): get all three iOS jobs green. The pair test had never got past pairing before it,
+   so later failures there are new information. "Not acquired by Runner" is not a failure: `gh run rerun <run> --failed`.
+   A failed job's log: `gh api --allow-escape-sequences repos/nickweseman/lift_log_native/actions/jobs/<job id>/logs`.
+2. **Open: the Live Activity stays green after zero in the simulator** (runs 52606098134 and 52616980388, screenshot
+   `14-lock-screen`: 0:33 over, still "Warm-up rest"). Cause unknown; "Allow Live Activities" is unanswered there. The
+   UI test does not check the color. Device checklist, Part 1 step 5, covers it.
+3. `gh run download <run> -D build/ci`, then check both IPA reports, every screenshot and `pair.log`, and fill in the
+   table above.
+4. The owner then runs `docs/device-session.md` once USB works. Fix what fails; retest only that.
+5. Owner's decision after that: weekly reinstall by hand, phone-only with SideStore, or $99/year
    (table in `docs/sidestore.md`).
 
 ## How it works
@@ -131,3 +129,6 @@ Made where the spec was silent:
 
 - 2026-12-29: first CI run cancelled by GitHub (no `xcode-27` machine free). The second built the IPA
   but got no machine for the other two jobs. The core tests now run on Linux.
+- 2026-12-29: `watch-simulator` failed in run 52616980388 because `simctl pair` allows a Watch one phone, and the
+  runner's 27.2 Watch Series 12 (46mm) comes paired with iPhone 18 Pro Max; CI now names that phone. `phone-simulator`
+  failed because the rest bar covered "Complete set", so the test tapped Stop; it now scrolls first.
