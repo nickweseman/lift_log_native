@@ -29,103 +29,120 @@ jobs:
           INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
           EVENT_NAME: ${{ github.event_name }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}
-        run: |
-          node --input-type=module - <<'EOF'
-          import { execFileSync } from 'node:child_process';
-          import { appendFileSync } from 'node:fs';
-
-          const repo = process.env.GITHUB_REPOSITORY;
-          const fetchArtifacts = (name) =>
-            JSON.parse(execFileSync('gh', ['api', `repos/${repo}/actions/artifacts?name=${name}&per_page=30`], { encoding: 'utf8' }))
-              .artifacts.filter((a) => !a.expired);
-
-          const fullArtifacts = fetchArtifacts('LiftLog-ipa');
-          const inputRunId = (process.env.INPUT_RUN_ID || '').trim();
-          const workflowRunId = (process.env.WORKFLOW_RUN_ID || '').trim();
-
-          let picked;
-          if (inputRunId) {
-            picked = fullArtifacts.find((a) => String(a.workflow_run.id) === inputRunId);
-            if (!picked) throw new Error(`No non-expired LiftLog-ipa artifact found for run_id=${inputRunId}`);
-          } else if (process.env.EVENT_NAME === 'workflow_run' && workflowRunId) {
-            picked = fullArtifacts.find((a) => String(a.workflow_run.id) === workflowRunId);
-            if (!picked) throw new Error(`iOS workflow_run ${workflowRunId} did not upload a non-expired LiftLog-ipa artifact`);
-          } else {
-            picked =
-              fullArtifacts.find((a) => a.workflow_run.head_sha === process.env.GITHUB_SHA) ||
-              fullArtifacts.find((a) => a.workflow_run.head_branch === 'master') ||
-              fullArtifacts[0];
-            if (!picked) throw new Error('No non-expired LiftLog-ipa artifact found in repository Actions history');
-          }
-
-          const runId = String(picked.workflow_run.id);
-          const phoneOnly = fetchArtifacts('LiftLog-phone-only').find((a) => String(a.workflow_run.id) === runId);
-
-          const out = {
-            run_id: runId,
-            run_url: `https://github.com/${repo}/actions/runs/${runId}`,
-            artifact_id: String(picked.id),
-            artifact_name: picked.name,
-            head_branch: picked.workflow_run.head_branch || '',
-            head_sha_full: picked.workflow_run.head_sha || '',
-            head_sha: (picked.workflow_run.head_sha || '').slice(0, 7),
-            created_at: picked.created_at || '',
-            phone_only_artifact_id: phoneOnly ? String(phoneOnly.id) : '',
-          };
-          for (const [k, v] of Object.entries(out)) {
-            appendFileSync(process.env.GITHUB_OUTPUT, `${k}=${v}\n`);
-            console.log(`${k}=${v}`);
-          }
-          EOF
+          WORKFLOW_RUN_BRANCH: ${{ github.event.workflow_run.head_branch }}
+          WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
+          WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
+        run: node scripts/resolve-ipa-artifact.mjs
       - name: Download IPA artifacts
+        id: download
+        if: steps.artifact.outputs.found == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
+          RUN_ID: ${{ steps.artifact.outputs.run_id }}
+          PHONE_ONLY_ARTIFACT_ID: ${{ steps.artifact.outputs.phone_only_artifact_id }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
         run: |
           mkdir -p build/ipa-inspect/full build/ipa-inspect/phone-only
-          gh run download "${{ steps.artifact.outputs.run_id }}" -n LiftLog-ipa -D build/ipa-inspect/full
-          ls -lh build/ipa-inspect/full/LiftLog.ipa
-          if [ -n "${{ steps.artifact.outputs.phone_only_artifact_id }}" ]; then
-            gh run download "${{ steps.artifact.outputs.run_id }}" -n LiftLog-phone-only -D build/ipa-inspect/phone-only
-            ls -lh build/ipa-inspect/phone-only/LiftLog-phone-only.ipa
+          gh run download "$RUN_ID" -n LiftLog-ipa -D build/ipa-inspect/full
+          if [ -f build/ipa-inspect/full/LiftLog.ipa ]; then
+            echo "has_full_ipa=true" >> "$GITHUB_OUTPUT"
+            echo "skip_reason=" >> "$GITHUB_OUTPUT"
+            ls -lh build/ipa-inspect/full/LiftLog.ipa
+          elif [ "$EVENT_NAME" = "workflow_run" ] || [ -n "$INPUT_RUN_ID" ]; then
+            reason="Artifact LiftLog-ipa in run $RUN_ID does not contain LiftLog.ipa (build likely failed before packaging); skipping IPA inspection."
+            echo "has_full_ipa=false" >> "$GITHUB_OUTPUT"
+            echo "has_phone_only_ipa=false" >> "$GITHUB_OUTPUT"
+            echo "skip_reason=$reason" >> "$GITHUB_OUTPUT"
+            echo "::notice::$reason"
+            exit 0
+          else
+            echo "::error::Artifact LiftLog-ipa in run $RUN_ID does not contain LiftLog.ipa"
+            exit 1
+          fi
+          if [ -n "$PHONE_ONLY_ARTIFACT_ID" ]; then
+            gh run download "$RUN_ID" -n LiftLog-phone-only -D build/ipa-inspect/phone-only
+            if [ -f build/ipa-inspect/phone-only/LiftLog-phone-only.ipa ]; then
+              echo "has_phone_only_ipa=true" >> "$GITHUB_OUTPUT"
+              ls -lh build/ipa-inspect/phone-only/LiftLog-phone-only.ipa
+            else
+              echo "has_phone_only_ipa=false" >> "$GITHUB_OUTPUT"
+              echo "::notice::Artifact LiftLog-phone-only in run $RUN_ID does not contain LiftLog-phone-only.ipa; skipping phone-only inspection."
+            fi
+          else
+            echo "has_phone_only_ipa=false" >> "$GITHUB_OUTPUT"
           fi
       - name: Static inspect full IPA (LiftLog.ipa)
+        if: steps.download.outputs.has_full_ipa == 'true'
         run: |
           set -o pipefail
           node scripts/inspect-ipa.mjs build/ipa-inspect/full/LiftLog.ipa "${{ steps.artifact.outputs.head_sha }}" \
             --json build/ipa-inspect/full-report.json | tee build/ipa-inspect/full-report.txt
       - name: Static inspect phone-only IPA (LiftLog-phone-only.ipa)
-        if: success() && steps.artifact.outputs.phone_only_artifact_id != ''
+        if: success() && steps.download.outputs.has_phone_only_ipa == 'true'
         run: |
           set -o pipefail
           node scripts/inspect-ipa.mjs build/ipa-inspect/phone-only/LiftLog-phone-only.ipa "${{ steps.artifact.outputs.head_sha }}" \
             --phone-only --json build/ipa-inspect/phone-only-report.json | tee build/ipa-inspect/phone-only-report.txt
       - name: Publish inspection summary
         if: always()
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          ARTIFACT_FOUND: ${{ steps.artifact.outputs.found }}
+          HAS_FULL_IPA: ${{ steps.download.outputs.has_full_ipa }}
+          RUN_ID: ${{ steps.artifact.outputs.run_id }}
+          RUN_URL: ${{ steps.artifact.outputs.run_url }}
+          HEAD_BRANCH: ${{ steps.artifact.outputs.head_branch }}
+          HEAD_SHA: ${{ steps.artifact.outputs.head_sha }}
+          ARTIFACT_NAME: ${{ steps.artifact.outputs.artifact_name }}
+          ARTIFACT_ID: ${{ steps.artifact.outputs.artifact_id }}
+          PHONE_ONLY_ARTIFACT_ID: ${{ steps.artifact.outputs.phone_only_artifact_id }}
+          ARTIFACT_SKIP_REASON: ${{ steps.artifact.outputs.skip_reason }}
+          DOWNLOAD_SKIP_REASON: ${{ steps.download.outputs.skip_reason }}
         run: |
           {
             echo "## IPA Static Inspection (Linux ubuntu-latest)"
             echo ""
-            echo "- **Source iOS run:** [${{ steps.artifact.outputs.run_id }}](${{ steps.artifact.outputs.run_url }}) (\`${{ steps.artifact.outputs.head_branch }}\` @ \`${{ steps.artifact.outputs.head_sha }}\`)"
-            echo "- **Full IPA artifact:** \`${{ steps.artifact.outputs.artifact_name }}\` (ID \`${{ steps.artifact.outputs.artifact_id }}\`)"
-            if [ -n "${{ steps.artifact.outputs.phone_only_artifact_id }}" ]; then
-              echo "- **Phone-only IPA artifact:** \`LiftLog-phone-only\` (ID \`${{ steps.artifact.outputs.phone_only_artifact_id }}\`)"
-            fi
-            echo ""
-            if [ -f build/ipa-inspect/full-report.txt ]; then
-              echo "### LiftLog.ipa"
-              echo '```text'
-              cat build/ipa-inspect/full-report.txt
-              echo '```'
-            fi
-            if [ -f build/ipa-inspect/phone-only-report.txt ]; then
-              echo "### LiftLog-phone-only.ipa"
-              echo '```text'
-              cat build/ipa-inspect/phone-only-report.txt
-              echo '```'
+            if [ "$ARTIFACT_FOUND" != "true" ] || [ "$HAS_FULL_IPA" != "true" ]; then
+              echo "- **Status:** Skipped (no IPA artifact available to inspect)"
+              echo "- **Trigger event:** \`$EVENT_NAME\`"
+              if [ -n "$RUN_ID" ]; then
+                if [ -n "$HEAD_BRANCH" ] || [ -n "$HEAD_SHA" ]; then
+                  echo "- **Source iOS run:** [$RUN_ID]($RUN_URL) (\`$HEAD_BRANCH\` @ \`$HEAD_SHA\`)"
+                else
+                  echo "- **Source iOS run:** [$RUN_ID]($RUN_URL)"
+                fi
+              fi
+              if [ -n "$ARTIFACT_SKIP_REASON" ]; then
+                echo "- **Reason:** $ARTIFACT_SKIP_REASON"
+              elif [ -n "$DOWNLOAD_SKIP_REASON" ]; then
+                echo "- **Reason:** $DOWNLOAD_SKIP_REASON"
+              else
+                echo "- **Reason:** Artifact resolution did not produce an inspectable LiftLog.ipa."
+              fi
+            else
+              echo "- **Source iOS run:** [$RUN_ID]($RUN_URL) (\`$HEAD_BRANCH\` @ \`$HEAD_SHA\`)"
+              echo "- **Full IPA artifact:** \`$ARTIFACT_NAME\` (ID \`$ARTIFACT_ID\`)"
+              if [ -n "$PHONE_ONLY_ARTIFACT_ID" ]; then
+                echo "- **Phone-only IPA artifact:** \`LiftLog-phone-only\` (ID \`$PHONE_ONLY_ARTIFACT_ID\`)"
+              fi
+              echo ""
+              if [ -f build/ipa-inspect/full-report.txt ]; then
+                echo "### LiftLog.ipa"
+                echo '```text'
+                cat build/ipa-inspect/full-report.txt
+                echo '```'
+              fi
+              if [ -f build/ipa-inspect/phone-only-report.txt ]; then
+                echo "### LiftLog-phone-only.ipa"
+                echo '```text'
+                cat build/ipa-inspect/phone-only-report.txt
+                echo '```'
+              fi
             fi
           } >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && steps.download.outputs.has_full_ipa == 'true'
         with:
           name: ipa-inspection-report
           path: build/ipa-inspect/*-report.*
