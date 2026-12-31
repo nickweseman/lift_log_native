@@ -179,26 +179,65 @@ struct RestLine: View {
     @EnvironmentObject private var phone: PhoneLink
 
     var body: some View {
-        if let timer = phone.state.rest.current {
-            TimelineView(.periodic(from: timer.endsAt, by: 1)) { context in
+        let rest = phone.state.rest
+        if let timer = rest.current {
+            TimelineView(.periodic(from: min(timer.startedAt, timer.endsAt), by: 1)) { context in
                 let over = timer.isOver(at: context.date)
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text(over ? "+" + clockText(timer.overtime(at: context.date))
-                        : clockText(timer.remaining(at: context.date).rounded(.up)))
-                        .font(.system(size: 34, weight: .bold))
-                        .foregroundStyle(over ? .red : .green)
-                    if timer.pausedAt != nil { Image(systemName: "pause.fill") }
-                    VStack(alignment: .leading, spacing: -2) {
-                        Text("total")
-                        Text(clockText(phone.state.rest.totalOvertime(at: context.date)))
+                let restText = over ? "+" + clockText(timer.overtime(at: context.date))
+                    : clockText(timer.remaining(at: context.date).rounded(.up))
+                HStack(alignment: .center, spacing: 6) {
+                    HStack(spacing: 2) {
+                        Text(restText)
+                            .font(.system(size: 30, weight: .bold))
+                            .foregroundStyle(over ? .red : .green)
+                        if timer.pausedAt != nil {
+                            Image(systemName: "pause.fill")
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
                     }
-                    .font(.caption2).foregroundStyle(.secondary)
-                    .accessibilityLabel("Session overtime")
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(over ? "Rest overtime \(restText)" : "Rest remaining \(restText)")
+                    sessionMetrics(rest: rest, at: context.date)
                 }
-                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.6)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(minHeight: 34)
+            }
+        } else if let startedAt = rest.sessionStartedAt {
+            TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                HStack(alignment: .center, spacing: 8) {
+                    Text("No rest")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                    sessionMetrics(rest: rest, at: context.date)
+                }
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.6)
+                .frame(minHeight: 34)
             }
         } else {
-            Text("No rest running").font(.footnote).foregroundStyle(.secondary).frame(height: 34)
+            Text("No rest running")
+                .font(.footnote)
+                .foregroundStyle(.secondary)
+                .frame(height: 34)
         }
+    }
+
+    @ViewBuilder
+    private func sessionMetrics(rest: RestSession, at now: Date) -> some View {
+        let overText = clockText(rest.totalOvertime(at: now))
+        let sessionText = clockText(rest.sessionElapsed(at: now) ?? 0)
+        VStack(alignment: .leading, spacing: 0) {
+            Text("over \(overText)")
+                .accessibilityLabel("Total overage \(overText)")
+            Text("session \(sessionText)")
+                .accessibilityLabel("Session elapsed \(sessionText)")
+        }
+        .font(.caption2)
+        .foregroundStyle(.secondary)
+        .layoutPriority(1)
     }
 }

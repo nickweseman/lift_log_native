@@ -14,34 +14,24 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
   explicit `ContentState.isOvertime` + `zeroTimer` / bounded `beginBackgroundTask` red overtime flip, in-app `-30s`,
   final-working-set timer stop, Watch warm-up checkboxes/sync, and build-only `IPA Build` split from manual simulator
   tests. (Initial `f381010` Settings/timer root cause was not established and accepted by owner.)
-- Issue #13 fix (branch `mc/issue-13`):
-  - **Watch Smart Stack & complication exact `m:ss` timer:** Nick reported on 2026-12-31 that the Watch Smart Stack
-    Live Activity widget (`SmartStackRest`) usually showed `"<1 min..."` (truncated `"<1 minute"`) or `"1 minute"` in
-    both resting and pink overtime states, only occasionally showing exact `m:ss` (e.g. `1:22`). Previously,
-    `SmartStackRest` and `ComplicationEntry.time` used legacy `Text(date, style: .timer)`.
-  - Added `RestTimer.watchTimerInterval(isOver:)` in `Core/Sources/LiftLogCore/RestSession.swift` and `RestFace.watchTime`
-    in `ios/Shared/RestViews.swift` using `Text(timerInterval:pauseTime:countsDown:showsHours:)` (`showsHours: false`)
-    for `SmartStackRest`, and applied the same `timerInterval` formatting (plus `+` in overtime) to
-    `ComplicationEntry.time` in `ios/WatchShared/Complication.swift`. `SetLogger.RestLine` already uses
-    `TimelineView` + `clockText(...)`.
-  - **Suspended zero-crossing overtime continuity:** Because bounded `Text(timerInterval:countsDown: true)` stops at
-    `0:00` at `endsAt`, `RestFace.watchTime` renders both the countdown (`startedAt...endsAt`) and a compact
-    system-driven overtime count-up (`+\(timerInterval: endsAt...endsAt+4h, countsDown: false)`) in the resting
-    Smart Stack state. If the phone app is suspended past iOS's ~25–30s background task grant and `staleDate` has not
-    re-rendered the card into the red `isOver` layout yet, the overtime line automatically ticks `+0:01`, `+0:02`, ...
-    from zero without waking the app; once re-rendered (`isOver == true`), the card shows a single large pink `+m:ss`.
-    The complication already has a WidgetKit timeline entry at `endsAt`.
-  - Phone Lock Screen and Dynamic Island keep `RestFace.time` (`Text(date, style: .timer)`) unchanged, and Smart Stack
-    controls (`−` / `✓reps` / `+` / `pause` / `+30`) are unchanged.
-  - Platform limits & unverified assumptions: (a) Documented — Watch SE 3 has an LTPO OLED display (not 1Hz LTPO3);
-    in Always-On / reduced-luminance mode, watchOS throttles second-by-second redraws. (b) Documented — Live Activities
-    do not support `TimelineView`, so while suspended past the ~25–30s background grant (until `staleDate` fires or the
-    app wakes), the Smart Stack card background stays dark and the 4th button stays Pause while the embedded `+m:ss`
-    overtime line counts up. (c) Expected / UNVERIFIED on device — switching from `style: .timer` to `timerInterval` is
-    expected to prevent watchOS relative-prose fallbacks (`"<1 min..."`, `"1 minute"`), but Apple does not explicitly
-    guarantee Smart Stack Always-On rendering for `timerInterval`; real-device on-wrist verification on Watch SE 3
-    via WatchBridge is required after install.
-- Tests: 52 Node (`npm test`: 29 web, 3 simulator script, 13 IPA inspection, 7 artifact resolution), 40 shared rules
+- Issue #13 fix shipped to `master` in commit `ca6fa17` (2026-12-31): Watch Smart Stack and complication switched from
+  legacy `Text(date, style: .timer)` to `RestTimer.watchTimerInterval(isOver:)` + `Text(timerInterval:...)` with dual
+  countdown + overtime count-up intervals for suspended zero-crossing continuity (on-wrist verification still pending).
+- Issue #19 (branch `mc/issue-19`):
+  - **Watch total session elapsed time alongside total overage:** Added `RestSession.sessionStartedAt: Date?`,
+    `sessionElapsed(at:)`, and `recordSessionStart(at:)` in `Core/Sources/LiftLogCore/RestSession.swift` (and late-event
+    preservation in `PhoneState.apply(_:)` in `Core/Sources/LiftLogCore/Workout.swift`).
+  - Session start records the earliest logged warm-up timestamp for the session, falling back to the first logged working
+    set if no warm-up was logged; never moves forward on later warm-ups/sets, ignores timer tests (`kind: .test`),
+    survives pauses/extensions/exercise changes/final-set rest stops, restores cleanly on undo of the first tap, clears
+    on `finish()` and abandoned sessions (`>4h` running rest or `>12h` idle session), and persists in `RestSession` /
+    `PhoneState` JSON so Watch and Phone relaunches or reconnects restore exact elapsed time (legacy JSON without
+    `sessionStartedAt` decodes cleanly).
+  - Updated `RestLine` in `ios/Watch/SetLogger.swift` to show current rest (`1:11` / `+0:42`) alongside unambiguously
+    labeled `over <m:ss>` (replacing `total`) and `session <m:ss>` stacked compactly without adding vertical height or
+    requiring scrolling, including between exercises (`No rest` + `over` + `session` ticking live once a session starts).
+  - Native-only (PWA/sync schema unchanged). On-wrist layout verification on Watch SE 3 pending install after merge.
+- Tests: 52 Node (`npm test`: 29 web, 3 simulator script, 13 IPA inspection, 7 artifact resolution), 45 shared rules
   (`Core`), 12 intent tests and 6 UI tests (4 main + 2 reinstall-over) in the iPhone simulator, one paired-simulator
   phone+Watch script.
 - Linux IPA static inspection: `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` and
@@ -65,15 +55,15 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 ## Where work picks up next
 
-1. **Wait for issue #13 (`mc/issue-13`) CI:** `IPA Build` (`ipa-build.yml`) compiles and uploads `LiftLog-ipa` and
-   `LiftLog-phone-only`; `IPA Inspection` (`ipa-inspect.yml`) statically verifies both IPAs on `ubuntu-latest` via
-   `workflow_run`, and `Tests` (`tests.yml`) runs the 52 Node tests and 40 `Core` Swift tests.
+1. **Wait for issue #19 (`mc/issue-19`) CI:** `Tests` (`tests.yml`) runs the 52 Node tests and 45 `Core` Swift tests;
+   `IPA Build` (`ipa-build.yml`) compiles and uploads `LiftLog-ipa` and `LiftLog-phone-only`; `IPA Inspection`
+   (`ipa-inspect.yml`) statically verifies both IPAs on `ubuntu-latest` via `workflow_run`.
 2. **Real-device on-wrist verification (after merge to `master`):** Nick downloads the `LiftLog-ipa` built from the
-   merged `master` commit, reinstalls via WatchBridge, and checks the Watch Smart Stack widget across resting (`>1m`
-   and `<1m`), zero transition, and overtime (`<1m` and `>=1m`) to confirm exact `m:ss` / `+m:ss` digits and intact
-   `−` / `✓reps` / `+` / `pause` / `+30` controls.
+   merged `master` commit, reinstalls via WatchBridge, and confirms on Watch SE 3 that the workout screen shows current
+   rest, `over <m:ss>`, and `session <m:ss>` simultaneously without scrolling, that session elapsed starts from the
+   first warm-up (or first working set) and survives app relaunch/reconnect, and checks Smart Stack exact `m:ss` from #13.
 3. **Optional simulator run:** Trigger Actions → `iOS Simulator Tests` (`ios.yml`, `workflow_dispatch`) when Mac runner
-   capacity is free to capture updated `smart-stack-40mm` / `smart-stack-44mm` screenshots from `IntentTests`.
+   capacity is free to capture updated Watch and Smart Stack screenshots.
 4. **Signing/renewal decision:** Weekly reinstall by hand (WatchBridge), phone-only with SideStore, or $99/year
    (table in `docs/sidestore.md`).
 
