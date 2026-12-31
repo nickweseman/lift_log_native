@@ -762,9 +762,11 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
 
     // Idle session abandoned past 12h is cleared; <= 12h stays active.
     var idle = betweenReloaded
-    #expect(!idle.dropIfAbandoned(at: at(12 * 3600)))
+    let droppedAtBoundary = idle.dropIfAbandoned(at: at(12 * 3600))
+    #expect(!droppedAtBoundary)
     #expect(idle.sessionStartedAt == t0)
-    #expect(idle.dropIfAbandoned(at: at(12 * 3600 + 1)))
+    let droppedAfterBoundary = idle.dropIfAbandoned(at: at(12 * 3600 + 1))
+    #expect(droppedAfterBoundary)
     #expect(idle == RestSession())
 }
 
@@ -833,4 +835,62 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     // reset() clears active rest, banked overtime, and sessionStartedAt (e.g. after a PWA finish pull).
     active.reset()
     #expect(active == RestSession())
+}
+
+@Test func resetKeepingStartedAtClearsOldSessionWhilePreservingNewWatchStartAndRest() {
+    let workout = Workout(exercises: [
+        .init(id: "t1", name: "Row", groups: ["Back"], restSeconds: 150, sets: [
+            .init(weight: "135 lb", reps: 8),
+            .init(weight: "135 lb", reps: 8),
+            .init(weight: "135 lb", reps: 8),
+        ]),
+    ])
+    let allowance = SetAllowance.default.seconds(forReps: 8) // 42s
+
+    // Workout 1 started at t0 (15:00Z), banked 40s overtime, and left a running rest from +232s.
+    var rest = RestSession()
+    rest.start(key: "set:t1:0", label: "Row", kind: .working, seconds: 150,
+               allowanceSeconds: allowance, at: t0)
+    rest.start(key: "set:t1:1", label: "Row", kind: .working, seconds: 150,
+               allowanceSeconds: allowance, previousAllowance: allowance, at: at(232))
+    #expect(rest.sessionStartedAt == t0)
+    #expect(rest.banked == 40)
+
+    // Workout 1 was finished in the PWA at +3600s (16:00Z), then Watch logs Set 1 of Workout 2 at +10800s (18:00Z)
+    // before the phone pulls. Applying that Watch event keeps the old 15:00Z start and adds stale overtime.
+    var phone = PhoneState(workout: workout, rest: rest)
+    let watchSetAt = at(3 * 3600)
+    phone.apply(WatchEvent(at: watchSetAt, kind: .log, exercise: "t1", set: 0, reps: 8))
+    #expect(phone.rest.sessionStartedAt == t0)
+    #expect(phone.rest.banked > 40)
+    #expect(phone.rest.current?.startedAt == watchSetAt)
+
+    // Cloud pull detects the new session and calls reset(keepingStartedAt: 18:00Z).
+    phone.rest.reset(keepingStartedAt: watchSetAt)
+    #expect(phone.rest.sessionStartedAt == watchSetAt)
+    #expect(phone.rest.banked == 0)
+    #expect(phone.rest.current?.key == "set:t1:0")
+    #expect(phone.rest.current?.startedAt == watchSetAt)
+    #expect(phone.rest.current?.endsAt == watchSetAt.addingTimeInterval(150))
+
+    // Undoing the Watch set after reset cannot resurrect Workout 1's old start or banked overtime.
+    var afterUndo = phone.rest
+    afterUndo.undoStart(key: "set:t1:0")
+    #expect(afterUndo.current == nil)
+    #expect(afterUndo.banked == 0)
+    #expect(afterUndo.sessionStartedAt == watchSetAt)
+
+    // Finishing Workout 2 at 18:30Z after stopping the rest records 18:00Z start and 0s overage.
+    phone.rest.stop(at: watchSetAt.addingTimeInterval(100))
+    let summary = phone.rest.finishSummary(at: watchSetAt.addingTimeInterval(1800))
+    #expect(summary.startedAt == watchSetAt)
+    #expect(summary.overtime == 0)
+
+    // If the running rest started BEFORE keepingStartedAt (stale rest from Workout 1), it is dropped.
+    var staleRest = RestSession()
+    staleRest.start(key: "set:t1:0", label: "Row", kind: .working, seconds: 150, at: t0)
+    staleRest.reset(keepingStartedAt: watchSetAt)
+    #expect(staleRest.sessionStartedAt == watchSetAt)
+    #expect(staleRest.banked == 0)
+    #expect(staleRest.current == nil)
 }

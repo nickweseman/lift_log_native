@@ -264,9 +264,9 @@ final class RestController {
         return summary
     }
 
-    func resetSession() {
+    func resetSession(keepingStartedAt newStart: Date? = nil) {
         droppedAbandonedSession = false
-        change { $0.reset() }
+        change { $0.reset(keepingStartedAt: newStart) }
     }
 
     // MARK: Phase-crossing Live Activity updates & Haptics (iOS allows haptics only while the app is open)
@@ -387,6 +387,7 @@ final class RestController {
         if let current = session.current {
             var values: [String: Any] = [
                 "key": current.key, "label": current.label, "kind": current.kind.rawValue,
+                "startedAt": ms(current.startedAt),
                 "endsAt": ms(current.endsAt), "allowanceSeconds": current.allowanceSeconds,
             ]
             if let allowanceReps = current.allowanceReps { values["allowanceReps"] = allowanceReps }

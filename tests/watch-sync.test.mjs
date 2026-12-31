@@ -214,3 +214,101 @@ test('Watch first warm-up sets session timer startedAt and carries into finished
   assert.equal(saved.timer.finishedAt, '2026-12-31T16:12:00Z');
   assert.equal(saved.timer.sessionSeconds, 1800);
 });
+
+test('after a PWA finish, a Watch set before pull clears old start and overage while keeping the new start and rest', async () => {
+  // 15:00Z: Workout 1 starts in native, banks 40s overtime at 15:03:52Z, and leaves a running rest.
+  const app = await loadApp({ now: '2026-12-31T15:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+  await settle();
+  app.run("setNow('2026-12-31T15:03:52.000Z'); toggle('t1', 1)");
+  await settle();
+  await app.upload();
+  assert.equal(app.cloud().session.timer.startedAt, '2026-12-31T15:00:00Z');
+  assert.equal(app.cloud().session.timer.overageSeconds, 40);
+
+  // 16:00Z: Workout 1 is finished in the PWA (moves sets to history without timer, starts fresh empty session).
+  const pwaFinished = structuredClone(app.cloud());
+  pwaFinished.history.unshift({
+    id: 'pwa-finished-p4',
+    date: '2026-12-31T16:00:00.000Z',
+    category: 'Back',
+    sets: pwaFinished.session.sets,
+    orders: {},
+    notes: {},
+  });
+  pwaFinished.session = { date: '2026-12-31T16:00:00.000Z', sets: {}, notes: {}, orders: {} };
+  pwaFinished.category = null;
+  app.store.map.set('shared-workout-database', JSON.stringify(pwaFinished));
+
+  // 18:00Z: User logs Set 1 of Workout 2 on the Watch before the phone has pulled.
+  const watchSetAt = Date.parse('2026-12-31T18:00:00.000Z');
+  app.run("setNow('2026-12-31T18:00:00.000Z')");
+  await watch(app, log('w-next-1', 't1', 0, 8, { at: watchSetAt, restSeconds: 150, allowanceSeconds: 42 }));
+  await app.upload();
+
+  // Old 15:00Z start and old/stale banked overage are cleared; 18:00Z start and its new rest are preserved.
+  assert.deepEqual(app.calls('resetSession'), [{ keepStartedAt: watchSetAt }]);
+  assert.equal(app.json('native.sessionStartedAt'), watchSetAt);
+  assert.equal(app.json('native.banked'), 0);
+  assert.equal(app.json('native.timer.key'), 'set:t1:0');
+  assert.equal(app.json('native.timer.startedAt'), watchSetAt);
+  assert.equal(app.json('native.timer.endsAt'), watchSetAt + 150000);
+  assert.equal(app.cloud().session.timer.startedAt, '2026-12-31T18:00:00Z');
+  assert.equal(app.cloud().session.timer.overageSeconds, 0);
+
+  // Stop rest before overtime (18:02Z) and finish Workout 2 at 18:30Z -> 1800s session, 0s overage.
+  app.run("setNow('2026-12-31T18:02:00.000Z'); nativeRun('stop')");
+  await settle();
+  app.run("setNow('2026-12-31T18:30:00.000Z'); finish()");
+  await settle();
+  await app.upload();
+  const saved = app.cloud().history[0];
+  assert.equal(saved.timer.startedAt, '2026-12-31T18:00:00Z');
+  assert.equal(saved.timer.finishedAt, '2026-12-31T18:30:00Z');
+  assert.equal(saved.timer.sessionSeconds, 1800);
+  assert.equal(saved.timer.overageSeconds, 0);
+
+  // Variant without Watch-started rest and with an earlier warm-up + working set pending together:
+  // keeps earliest pending start (17:55Z), drops stale Workout 1 timer, and clears old overage.
+  const app2 = await loadApp({ now: '2026-12-31T15:00:00.000Z' });
+  app2.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+  await settle();
+  app2.run("setNow('2026-12-31T15:03:52.000Z'); toggle('t1', 1)");
+  await settle();
+  await app2.upload();
+  const pwa2 = structuredClone(app2.cloud());
+  pwa2.history.unshift({
+    id: 'pwa-finished-p4b',
+    date: '2026-12-31T16:00:00.000Z',
+    category: 'Back',
+    sets: pwa2.session.sets,
+    orders: {},
+    notes: {},
+  });
+  pwa2.session = { date: '2026-12-31T16:00:00.000Z', sets: {}, notes: {}, orders: {} };
+  pwa2.category = null;
+  app2.store.map.set('shared-workout-database', JSON.stringify(pwa2));
+
+  const wuAt = Date.parse('2026-12-31T17:55:00.000Z');
+  const setAt = Date.parse('2026-12-31T18:00:00.000Z');
+  app2.run("setNow('2026-12-31T18:00:00.000Z')");
+  await watch(
+    app2,
+    { id: 'w-next-wu', kind: 'warmup', exercise: 't1', set: 0, at: wuAt },
+    log('w-next-set', 't1', 0, 8, { at: setAt }),
+  );
+  await app2.upload();
+  assert.deepEqual(app2.calls('resetSession'), [{ keepStartedAt: wuAt }]);
+  assert.equal(app2.json('native.timer'), null);
+  assert.equal(app2.json('native.banked'), 0);
+  assert.equal(app2.cloud().session.timer.startedAt, '2026-12-31T17:55:00Z');
+
+  app2.run("setNow('2026-12-31T18:30:00.000Z'); finish()");
+  await settle();
+  await app2.upload();
+  const saved2 = app2.cloud().history[0];
+  assert.equal(saved2.timer.startedAt, '2026-12-31T17:55:00Z');
+  assert.equal(saved2.timer.finishedAt, '2026-12-31T18:30:00Z');
+  assert.equal(saved2.timer.sessionSeconds, 2100);
+  assert.equal(saved2.timer.overageSeconds, 0);
+});

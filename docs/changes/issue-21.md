@@ -1,0 +1,35 @@
+# Issue #21 — Additive Nullable Session Timer Stats (`timer`)
+
+Date: 2026-12-31
+Branch: `mc/issue-21` (PR #27), rebased onto `master` @ `b32ae29`
+
+## What Changed
+
+- **Additive nullable `timer` schema on in-progress sessions and history entries (PWA-safe):**
+  - Stores `{ startedAt, finishedAt, sessionSeconds, overageSeconds, allowance: { setupSeconds, secondsPerRep } }` on finished native sessions (`state.history[0].timer`).
+  - Mirrors in-progress `{ startedAt, overageSeconds, allowance }` onto `state.session.timer` as warm-ups, working sets, overage, and `#15` allowance Settings update (`web/native/rest-rules.js`, `web/native/native-ui.js`, `web/native/watch-sync.js`).
+  - `startedAt` matches `#19` (first warm-up logged, falling back to first working set). `sessionSeconds` is snapshotted at finish (`finishedAt - startedAt`) so later session-date edits never alter it.
+- **Allowance-adjusted finish overage (`totalOvertime`):**
+  - `RestSession.finishSummary(at:)` (`Core/Sources/LiftLogCore/RestSession.swift`) and JS `sessionTotalOverage()` (`web/native/rest-rules.js`) capture `totalOvertime(at:)` (banked + running working-set overtime past `endsAt + allowanceSeconds`), matching the Watch display and restbar while storing `#15`'s active `{ setupSeconds, secondsPerRep }` (default `10`/`4`).
+  - `RestController.finishSummary(at:)` preserves `#24`'s `watch.finishSession()` call so Apple Health workout closure stays intact.
+- **Relaunch continuity, abandonment (>12h idle), and PWA-finish isolation (including Watch-set-before-pull):**
+  - Added `RestSession.restore(startedAt:banked:at:)` and `RestSession.reset(keepingStartedAt:)` in `Core/Sources/LiftLogCore/RestSession.swift`, wired via `RestController` and `LiftLogPlugin` (`restoreSessionTimer`, `resetSession`), and exposed `startedAt` on `RestController.webState["timer"]`.
+  - Discards expired saved session timers (>12h idle via `isSessionTimerAbandoned` / `sessionAbandonedAfter`, or dropped by Swift `dropIfAbandoned` via `sessionAbandoned`).
+  - When a cloud `pull()` replaces the session (e.g. after a PWA finish), `resetNativeSessionForNewCloudSession()` clears prior-session start/overage. If pending Watch `warmup`/`log` events (or a running warm-up/working rest) already started the new workout after the new cloud session date, passes `keepStartedAt` to `resetSession` so the old start/overage/undo are discarded while the new workout's earliest start and its running rest are preserved.
+- **Nullable / PWA safety (per owner comment `2026-12-31T16:18:09Z`):**
+  - `web/upstream` is untouched; upstream `cleanState` / JSON save/load / export/import / mock `/api/sync` preserve `timer` untouched.
+  - All readers route through `readSessionTimer()` (missing/invalid fields return `null`, never `0`). Absent, `null`, and partial `timer` objects render cleanly without fake zeros; PWA-only history renders identically to upstream.
+
+## Decisions
+
+- Kept `AGENTS.md` untouched on this branch (handoff lives here in `docs/changes/issue-21.md`) to avoid merge conflicts with concurrent PRs.
+- Narrowed the existing `#15` sync-leak test assertion in `tests/native-ui.test.mjs` only to permit `state.session.timer.allowance`, while still verifying no rest targets, warm-ups, or local-only keys leak.
+
+## Verification
+
+- Local: `npm test` (69 Node tests passing), `npm run web:build`, `git diff --check origin/master..HEAD`.
+- CI: `Tests` (`web` + `core` Swift tests on Linux) and `IPA Build` + `IPA Inspection` (pending on latest push; see PR #27).
+
+## Open / Unverified
+
+- On-device / on-wrist verification (History timer stats, JSON export/PWA sync, 3-state allowance display, Watch `over` + `session`) waits on Nick reinstalling the merged `LiftLog.ipa` via WatchBridge.

@@ -123,22 +123,74 @@ function reconcileSessionTimer() {
   syncSessionTimerFromNative({ markDirty: !document.hidden && !needsPull });
 }
 
+// Finds the earliest timestamp of pending Watch `warmup`/`log` events (or an active warm-up/working rest)
+// that belong to the newly pulled session (timestamp >= newSessionMs), excluding events undone in pending.
+function pendingNewSessionStartMs(newSessionMs) {
+  const applied =
+    typeof readNative === 'function' && typeof APPLIED_KEY !== 'undefined'
+      ? readNative(APPLIED_KEY)
+      : {};
+  const pending = (native.pending || []).filter((e) => e && !(e.id in applied));
+  const undoneLogIds = new Set(
+    pending.filter((e) => e.kind === 'undo' && e.undoes).map((e) => e.undoes),
+  );
+  const starts = [];
+  for (let i = 0; i < pending.length; i++) {
+    const e = pending[i];
+    if (typeof e.at !== 'number' || !Number.isFinite(e.at) || e.at < newSessionMs) continue;
+    if (e.kind === 'log') {
+      if (!undoneLogIds.has(e.id)) starts.push(e.at);
+    } else if (e.kind === 'warmup') {
+      const undoneLater = pending
+        .slice(i + 1)
+        .some((u) => u.kind === 'undoWarmup' && u.exercise === e.exercise && u.set === e.set);
+      if (!undoneLater) starts.push(e.at);
+    }
+  }
+  const timer = native.timer;
+  if (
+    timer &&
+    (timer.kind === 'warmup' || timer.kind === 'working') &&
+    typeof timer.startedAt === 'number' &&
+    Number.isFinite(timer.startedAt) &&
+    timer.startedAt >= newSessionMs
+  ) {
+    starts.push(timer.startedAt);
+  }
+  return starts.length ? Math.min(...starts) : null;
+}
+
 // Clears stale native timer state when a cloud pull replaces the session with a new one (e.g. finished in PWA).
+// If pending Watch events (or a running warm-up/working rest) already started the new workout after the cloud
+// session date, clears the old session's start/overage while keeping the new workout's own start and rest.
 async function resetNativeSessionForNewCloudSession() {
   const newSessionMs = parseIsoMs(state.session?.date) ?? 0;
-  const hasNewPendingWatch = (native.pending || []).some(
-    (e) => typeof e?.at === 'number' && Number.isFinite(e.at) && e.at >= newSessionMs,
-  );
-  if (hasNewPendingWatch) return;
+  const keepStartedAt = pendingNewSessionStartMs(newSessionMs);
   const hadNativeSession =
     native.timer != null ||
     (typeof native.sessionStartedAt === 'number' && Number.isFinite(native.sessionStartedAt)) ||
     (nonNegativeInt(native.banked) ?? 0) > 0;
-  native = { ...native, timer: null, banked: 0, sessionStartedAt: null, sessionAbandoned: false };
+  const keptTimer =
+    keepStartedAt != null &&
+    native.timer &&
+    typeof native.timer.startedAt === 'number' &&
+    native.timer.startedAt >= keepStartedAt
+      ? native.timer
+      : null;
+  native = {
+    ...native,
+    timer: keptTimer,
+    banked: 0,
+    sessionStartedAt: keepStartedAt,
+    sessionAbandoned: false,
+  };
   drawRestBar();
-  if (nativePlugin && hadNativeSession) {
+  if (nativePlugin && (hadNativeSession || keepStartedAt != null)) {
     try {
-      const next = await nativeCall('resetSession');
+      const next = await nativeCall(
+        'resetSession',
+        keepStartedAt != null ? { keepStartedAt } : undefined,
+      );
       if (next) {
         native = { ...native, ...next };
         drawRestBar();

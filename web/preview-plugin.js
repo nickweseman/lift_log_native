@@ -41,13 +41,15 @@
     startRest: async ({ key, label, kind, seconds, allowance = 0, allowanceReps, previousAllowance }) => {
       undo = { timer, banked, sessionStartedAt, stoppedKey: null };
       banked += over(previousAllowance);
-      if (kind === 'warmup' || kind === 'working') recordStart(Date.now());
+      const now = Date.now();
+      if (kind === 'warmup' || kind === 'working') recordStart(now);
       sessionAbandoned = false;
       timer = {
         key,
         label,
         kind,
-        endsAt: Date.now() + seconds * 1000,
+        startedAt: now,
+        endsAt: now + seconds * 1000,
         allowanceSeconds: kind === 'test' ? 0 : Math.max(0, Number(allowance) || 0),
         allowanceReps: kind === 'test' || allowanceReps == null ? null : Math.max(0, Number(allowanceReps) || 0),
       };
@@ -131,10 +133,20 @@
       }
       return done();
     },
-    resetSession: async () => {
-      timer = null;
-      banked = 0;
-      sessionStartedAt = null;
+    resetSession: async ({ keepStartedAt } = {}) => {
+      const keepMs =
+        typeof keepStartedAt === 'number' && Number.isFinite(keepStartedAt) && keepStartedAt > 0
+          ? keepStartedAt
+          : null;
+      if (keepMs != null) {
+        timer = timer && typeof timer.startedAt === 'number' && timer.startedAt >= keepMs ? timer : null;
+        banked = 0;
+        sessionStartedAt = keepMs;
+      } else {
+        timer = null;
+        banked = 0;
+        sessionStartedAt = null;
+      }
       sessionAbandoned = false;
       undo = null;
       return done();
@@ -163,6 +175,17 @@
           if ((e.kind === 'warmup' || e.kind === 'log') && typeof e.at === 'number' && Number.isFinite(e.at)) {
             recordStart(e.at);
             sessionAbandoned = false;
+            if (typeof e.restSeconds === 'number' && Number.isFinite(e.restSeconds) && e.restSeconds > 0) {
+              banked += over();
+              timer = {
+                key: `${e.kind === 'warmup' ? 'warmup' : 'set'}:${e.exercise}:${e.set ?? 0}`,
+                label: e.label || e.exercise,
+                kind: e.kind === 'warmup' ? 'warmup' : 'working',
+                startedAt: e.at,
+                endsAt: e.at + e.restSeconds * 1000,
+                allowanceSeconds: Math.max(0, Number(e.allowanceSeconds) || 0),
+              };
+            }
           }
         }
       done();

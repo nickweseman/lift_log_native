@@ -111,8 +111,11 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
     }
 
     @objc func resetSession(_ call: CAPPluginCall) {
+        let keepStartedAt: Date? = call.getDouble("keepStartedAt").flatMap { ms in
+            ms.isFinite && ms > 0 ? Date(timeIntervalSince1970: ms / 1000) : nil
+        }
         onMain {
-            RestController.shared.resetSession()
+            RestController.shared.resetSession(keepingStartedAt: keepStartedAt)
             call.resolve(RestController.shared.webState)
         }
     }

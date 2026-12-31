@@ -367,9 +367,19 @@ public struct RestSession: Codable, Hashable, Sendable {
         return (total, startedAt)
     }
 
-    /// Clears all in-progress session timer state (e.g. when a cloud pull replaces the session after a PWA finish).
-    public mutating func reset() {
+    /// Clears prior-session timer state (e.g. when a cloud pull replaces the session after a PWA finish).
+    /// When `keepingStartedAt` is provided (pending Watch `warmup`/`log` event(s) already belong to the new
+    /// session), keeps that start timestamp and any running rest started at or after it while discarding the
+    /// prior session's start, banked overage, and undo history.
+    public mutating func reset(keepingStartedAt newStart: Date? = nil) {
+        guard let newStart else {
+            self = RestSession()
+            return
+        }
+        let keptCurrent = current.flatMap { $0.startedAt >= newStart ? $0 : nil }
         self = RestSession()
+        sessionStartedAt = newStart
+        current = keptCurrent
     }
 
     /// Clears a rest or open session forgotten long ago (left the gym without finishing),
