@@ -3,7 +3,7 @@ on:
   push:
   pull_request:
   workflow_run:
-    workflows: [iOS]
+    workflows: ["IPA Build", "iOS"]
     types: [completed]
   workflow_dispatch:
     inputs:
