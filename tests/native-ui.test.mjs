@@ -477,3 +477,36 @@ test('build stamps version query params on bundled assets and native-pre neutral
   assert.equal(unregistered, 1, 'existing service worker registration must be unregistered');
   assert.deepEqual(deletedCaches, ['pf-lift-log-old'], 'stale CacheStorage entries must be deleted');
 });
+
+test('equipment label renders with boxed style (cherry-picked from lift_log#5 / 64468cf) without withdrawn emoji changes', async () => {
+  const upstreamCommit = readFileSync(path.join(ROOT, 'web/UPSTREAM_COMMIT'), 'utf8').trim();
+  assert.equal(upstreamCommit, '67c806f48d64ad495285ec2a32b1084f574532e0');
+
+  const appCss = readFileSync(path.join(ROOT, 'web/upstream/css/app.css'), 'utf8');
+  const machineRule = appCss.match(/\.machine\s*\{([^}]+)\}/)?.[1] || '';
+  assert.ok(machineRule, 'expected .machine rule in web/upstream/css/app.css');
+  assert.match(machineRule, /display:\s*inline-block/);
+  assert.match(machineRule, /border:\s*1px solid #454b5e/);
+  assert.match(machineRule, /background:\s*#2e3445/);
+  assert.match(machineRule, /padding:\s*1px 7px/);
+  assert.match(machineRule, /font-weight:\s*700/);
+  assert.match(machineRule, /border-radius:\s*6px/);
+  assert.doesNotMatch(machineRule, /var\(--muted\)/);
+
+  const nativeCss = readFileSync(path.join(ROOT, 'web/native/native.css'), 'utf8');
+  assert.ok(!/\.machine\b/.test(nativeCss), 'native.css must not override upstream .machine box style');
+
+  const rawIndex = readFileSync(path.join(ROOT, 'web/upstream/index.html'), 'utf8');
+  assert.doesNotMatch(rawIndex, /🏋️/);
+
+  const data = sampleState();
+  data.exercises[0].machine = 'Test Machine';
+  const app = await loadApp({ data });
+  assert.doesNotMatch(app.el('title').textContent, /🏋️/);
+  assert.doesNotMatch(app.html('view'), /💪/);
+
+  app.run("setCat('Back')");
+  assert.match(app.html('view'), /<span class="machine">Test Machine<\/span>/);
+  app.run("openEx('t1')");
+  assert.match(app.html('view'), /<span class="machine">Test Machine<\/span>/);
+});
