@@ -1034,3 +1034,73 @@ test('empty closed session drops leftover timer and does not restore it on pull 
   await runProbe({ pullBeforeNext: true });
   await runProbe({ pullBeforeNext: false });
 });
+
+function pwaFinishedCloud(previous, historyId) {
+  const pwaFinished = structuredClone(previous);
+  pwaFinished.history.unshift({
+    id: historyId,
+    date: '2026-12-31T16:10:00.000Z',
+    category: 'Back',
+    sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+    orders: {},
+    notes: {},
+  });
+  pwaFinished.session = { date: '2026-12-31T16:10:00.000Z', sets: {}, notes: {}, orders: {} };
+  pwaFinished.category = null;
+  return pwaFinished;
+}
+
+test('discarding a leftover timer at launch never overwrites a PWA workout saved while offline', async () => {
+  // Probe C: 12-30 warm-up only, fully synced. 12-31 a workout is finished in the PWA. Native
+  // relaunches after Swift dropped the old session. Warm-ups reset each day, so the leftover
+  // timer is discarded; that discard must not mark the stale local copy dirty.
+  const emptiedNative = {
+    server: 'https://liftlog.test',
+    code: 'test-only-sync-code-0001',
+    build: 'abc1234',
+    state: { timer: null, banked: 0, sessionStartedAt: null, sessionAbandoned: true },
+  };
+
+  const launchAfterPwaFinish = async ({ logWarmup, failFirstPull }) => {
+    const day1 = await loadApp({ now: '2026-12-30T15:00:00.000Z' });
+    if (logWarmup) {
+      day1.run("setCat('Back'); openEx('t1'); toggleWarmup('t1', 0)");
+      await settle();
+      await day1.upload();
+      assert.equal(day1.cloud().session.timer.startedAt, '2026-12-30T15:00:00Z');
+    } else {
+      await day1.upload();
+    }
+
+    const historyId = logWarmup ? 'pwa-workout-c' : 'pwa-workout-c-control';
+    const cloud = pwaFinishedCloud(day1.cloud(), historyId);
+    const relaunched = await loadApp({
+      data: cloud,
+      storage: Object.fromEntries(day1.values),
+      now: '2026-12-31T17:00:00.000Z',
+      boot: emptiedNative,
+      failFetch: failFirstPull,
+    });
+    await relaunched.upload();
+
+    if (failFirstPull) {
+      assert.equal(relaunched.run('dirty'), false);
+      assert.equal(relaunched.cloud().history[0].id, historyId);
+      relaunched.setOffline(false);
+      await relaunched.run('pull(true)');
+      await settle();
+    }
+
+    assert.equal(relaunched.cloud().history[0].id, historyId);
+    assert.equal(relaunched.json('state.history[0].id'), historyId);
+    assert.equal(
+      Object.values(relaunched.json('state.session.sets') || {}).some((rows) => rows.some((r) => r.logged)),
+      false,
+    );
+    return relaunched;
+  };
+
+  await launchAfterPwaFinish({ logWarmup: true, failFirstPull: false });
+  await launchAfterPwaFinish({ logWarmup: true, failFirstPull: true });
+  await launchAfterPwaFinish({ logWarmup: false, failFirstPull: true });
+});

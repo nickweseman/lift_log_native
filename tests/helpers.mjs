@@ -25,7 +25,7 @@ export async function settle() {
   } while (busy || requests > 0);
 }
 
-export async function loadApp({ boot, data = sampleState(), storage = {}, now, withPlugin = true } = {}) {
+export async function loadApp({ boot, data = sampleState(), storage = {}, now, withPlugin = true, failFetch = false } = {}) {
   const store = memoryStore({ 'shared-workout-database': JSON.stringify(data) });
   const values = new Map(Object.entries(storage));
   class FakeStorage {
@@ -37,6 +37,7 @@ export async function loadApp({ boot, data = sampleState(), storage = {}, now, w
   const element = () => ({ innerHTML: '', textContent: '', value: '', style: {}, focus() {}, click() {}, addEventListener() {} });
   const timers = [];
   const classes = new Set();
+  let fetchFails = Boolean(failFetch);
   const sandbox = {
     document: {
       getElementById: (id) => elements.get(id) || elements.set(id, element()).get(id),
@@ -47,9 +48,12 @@ export async function loadApp({ boot, data = sampleState(), storage = {}, now, w
       body: { classList: { add: (c) => classes.add(c), remove: (c) => classes.delete(c) } },
     },
     localStorage: new FakeStorage(),
-    navigator: { onLine: true },
+    navigator: { onLine: !fetchFails },
     location: { origin: 'https://liftlog.test' },
-    fetch: (url, init = {}) => answer(new Request('https://liftlog.test' + url, init), store),
+    fetch: (url, init = {}) => {
+      if (fetchFails) return Promise.reject(new TypeError('Failed to fetch'));
+      return answer(new Request('https://liftlog.test' + url, init), store);
+    },
     setTimeout: (fn) => timers.push(fn),
     clearTimeout: (id) => (timers[id - 1] = null),
     setInterval() {},
@@ -79,6 +83,10 @@ export async function loadApp({ boot, data = sampleState(), storage = {}, now, w
     el: (id) => sandbox.document.getElementById(id),
     calls: (name) => JSON.parse(JSON.stringify((sandbox.Capacitor?.Plugins?.LiftLogNative?.calls || []).filter((c) => c[0] === name).map((c) => c[1] ?? null))),
     cloud: () => JSON.parse(store.map.get('shared-workout-database')),
+    setOffline(value) {
+      fetchFails = Boolean(value);
+      sandbox.navigator.onLine = !fetchFails;
+    },
     async upload() { for (const fn of timers.splice(0)) fn?.(); await settle(); },
   };
 }

@@ -83,12 +83,14 @@ function nativeSessionEmpty() {
 
 // #16 closes the native session when Stop is followed by unchecking the last set or warm-up.
 // That update arrives without clearWhenEmpty, so drop a leftover timer instead of restoring it.
+// Persist locally only: marking dirty here would upload a stale copy and can wipe a PWA workout
+// saved while this phone was offline (warm-ups reset each day, so yesterday's leftover looks empty).
 function discardClosedSessionTimer() {
   if (typeof state === 'undefined' || !state?.session) return false;
   if (!nativeSessionEmpty() || sessionHasLoggedWork()) return false;
   if (state.session.timer !== undefined) {
     delete state.session.timer;
-    persistSessionTimer(true);
+    persistSessionTimer(false);
   }
   return true;
 }
