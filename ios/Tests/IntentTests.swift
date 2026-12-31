@@ -192,6 +192,82 @@ final class IntentTests: XCTestCase {
         }
     }
 
+    func testBackgroundExtendAndWarmupRequestBackgroundTimeAndFlipOvertime() async throws {
+        let rows = [8, 7, 6].map { Workout.SetRow(weight: "135 lb", reps: $0) }
+        let warmups: [Workout.WarmupStep] = [
+            .init(label: "10 reps @ 25%", seconds: 30, done: false),
+            .init(label: "5 reps @ 50%", seconds: 60, done: false),
+            .init(label: "3 reps @ 75%", seconds: 60, done: false),
+        ]
+        rest.setWorkout(Workout(current: "t1", exercises: [
+            .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: rows, bodyPart: "Back", warmups: warmups),
+        ]), applied: [])
+
+        let origIsBackground = rest.isAppBackgrounded
+        let origBegin = rest.beginZeroTask
+        let origEnd = rest.endZeroTask
+        var nextTaskId = 100
+        var started: [UIBackgroundTaskIdentifier] = []
+        var ended: [UIBackgroundTaskIdentifier] = []
+        rest.isAppBackgrounded = { true }
+        rest.beginZeroTask = { _, _ in
+            nextTaskId += 1
+            let id = UIBackgroundTaskIdentifier(rawValue: nextTaskId)
+            started.append(id)
+            return id
+        }
+        rest.endZeroTask = { id in
+            ended.append(id)
+        }
+        defer {
+            rest.change { $0 = RestSession() }
+            rest.isAppBackgrounded = origIsBackground
+            rest.beginZeroTask = origBegin
+            rest.endZeroTask = origEnd
+        }
+
+        // 1. +30s tapped on Live Activity while app is already in the background (from overtime -> 30s left).
+        rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 60, at: .now.addingTimeInterval(-75)) }
+        XCTAssertFalse(rest.hasZeroBackgroundTask, "Already-overtime timer should not hold a background zero task")
+        _ = try await ExtendRestIntent().perform()
+        XCTAssertTrue(rest.hasZeroBackgroundTask, "+30s in background must request background time for zero crossing")
+        XCTAssertEqual(started.count, 1)
+        XCTAssertEqual(try XCTUnwrap(rest.session.current).remaining(at: .now), 30, accuracy: 3)
+
+        // 2. 30s warm-up received from Watch while app is already in the background.
+        rest.change { $0 = RestSession() }
+        XCTAssertFalse(rest.hasZeroBackgroundTask)
+        XCTAssertEqual(ended, started)
+        rest.receiveWatchEvents([WatchEvent(at: .now, kind: .warmup, exercise: "t1", set: 0)])
+        await RestCommands.settle()
+        XCTAssertEqual(rest.session.current?.kind, .warmup)
+        XCTAssertTrue(rest.hasZeroBackgroundTask, "30s warm-up from Watch in background must request background time")
+        XCTAssertEqual(started.count, 2)
+
+        // 3. Long 150s working rest (>35s window) in background ends the old task and does not hold one.
+        let next = try XCTUnwrap(rest.next)
+        _ = try await LogSetIntent(next).perform()
+        XCTAssertEqual(try XCTUnwrap(rest.session.current).remaining(at: .now), 150, accuracy: 3)
+        XCTAssertFalse(rest.hasZeroBackgroundTask, "Long >35s rest must not hold a background task")
+        XCTAssertEqual(ended.count, 2)
+
+        // 4. Short 2s rest in background holds the task, flips ActivityKit ContentState.isOvertime at zero, then ends it.
+        rest.change { $0.start(key: "test", label: "BG zero flip", kind: .test, seconds: 2, at: .now) }
+        await RestCommands.settle()
+        XCTAssertTrue(rest.hasZeroBackgroundTask)
+        XCTAssertEqual(started.count, 3)
+        let deadline = ContinuousClock.now + .seconds(6)
+        while ContinuousClock.now < deadline && rest.hasZeroBackgroundTask {
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        XCTAssertFalse(rest.hasZeroBackgroundTask, "Background task must end after zeroTimer updates ActivityKit")
+        XCTAssertEqual(ended.count, 3)
+        if ActivityAuthorizationInfo().areActivitiesEnabled {
+            let live = await waitForLiveActivity(label: "BG zero flip")
+            XCTAssertEqual(live?.content.state.isOvertime, true, "Expected isOvertime == true after background zero flip")
+        }
+    }
+
     func testFinalWorkingSetStopsRestTimer() async throws {
         // Log sets 0 and 1 (each starts a rest), then log final set 2 (must stop the rest and bank overtime).
         for expectedSet in 0..<2 {

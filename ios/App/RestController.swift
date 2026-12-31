@@ -17,6 +17,14 @@ final class RestController {
     private var zeroTimer: Timer?
     private var zeroBackgroundTask = UIBackgroundTaskIdentifier.invalid
 
+    /// Testable hooks (default to UIApplication.shared) so IntentTests can verify background zero-crossing tasks.
+    var isAppBackgrounded: () -> Bool = { UIApplication.shared.applicationState != .active }
+    var beginZeroTask: (String, @escaping @Sendable () -> Void) -> UIBackgroundTaskIdentifier = { name, expiration in
+        UIApplication.shared.beginBackgroundTask(withName: name, expirationHandler: expiration)
+    }
+    var endZeroTask: (UIBackgroundTaskIdentifier) -> Void = { UIApplication.shared.endBackgroundTask($0) }
+    var hasZeroBackgroundTask: Bool { zeroBackgroundTask != .invalid }
+
     private static let storeKey = "restSession", quickKey = "quickLog"
     /// iOS grants ~25-30s of background task time; request it when entering background near zero so the
     /// Live Activity flips to `isOvertime = true` (red) right at 0:00 without waiting for lazy `staleDate`.
@@ -84,6 +92,10 @@ final class RestController {
         if next != shownNext { showNext() }
     }
 
+    func receiveWatchEvents(_ events: [WatchEvent]) {
+        watch.receive(events)
+    }
+
     // MARK: Live Activity, notification and Shortcuts
 
     var next: NextSet? { quick.next(in: watch.shownWorkout) }
@@ -139,6 +151,8 @@ final class RestController {
     // MARK: Zero-crossing Live Activity update & Haptics (iOS allows haptics only while the app is open)
 
     /// Fires just after `endsAt` so ActivityKit receives a distinct `isOvertime = true` ContentState.
+    /// Also requests background time when already in the background (e.g. Live Activity +30s or Watch 30s
+    /// warm-up) and zero is within the background task window.
     private func scheduleZeroUpdate() {
         zeroTimer?.invalidate()
         zeroTimer = nil
@@ -164,25 +178,47 @@ final class RestController {
         }
         RunLoop.main.add(scheduled, forMode: .common)
         zeroTimer = scheduled
+        ensureZeroBackgroundTask(for: wait)
     }
 
     private func handleDidEnterBackground() {
-        guard let timer = session.current, timer.pausedAt == nil else { return }
+        guard let timer = session.current, timer.pausedAt == nil else {
+            endZeroBackgroundTask()
+            return
+        }
         let wait = timer.endsAt.timeIntervalSinceNow
         if wait <= 0 {
             showNext()
+            endZeroBackgroundTask()
             return
         }
-        guard wait <= Self.backgroundZeroWindow, zeroBackgroundTask == .invalid else { return }
-        zeroBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "rest-overtime") { [weak self] in
+        ensureZeroBackgroundTask(for: wait, forceBackground: true)
+    }
+
+    private func ensureZeroBackgroundTask(for wait: TimeInterval, forceBackground: Bool = false) {
+        guard forceBackground || isAppBackgrounded() else {
+            endZeroBackgroundTask()
+            return
+        }
+        guard wait > 0, wait <= Self.backgroundZeroWindow else {
+            endZeroBackgroundTask()
+            return
+        }
+        let previous = zeroBackgroundTask
+        let next = beginZeroTask("rest-overtime") { [weak self] in
             MainActor.assumeIsolated { self?.endZeroBackgroundTask() }
+        }
+        zeroBackgroundTask = next
+        if previous != .invalid && previous != next {
+            endZeroTask(previous)
         }
     }
 
     private func endZeroBackgroundTask() {
         guard zeroBackgroundTask != .invalid else { return }
-        UIApplication.shared.endBackgroundTask(zeroBackgroundTask)
+        let task = zeroBackgroundTask
         zeroBackgroundTask = .invalid
+        endZeroTask(task)
     }
 
     func tap() {

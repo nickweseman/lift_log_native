@@ -25,7 +25,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         #if DEBUG
-        if PageHost.isUITest, let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
+        if PageHost.resetUITestState, let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
         #endif
         RestController.shared.activate()
         return true
@@ -47,8 +47,9 @@ enum PageHost {
     }
 
     #if DEBUG
-    /// Run against the test server: every launch starts empty (see also addBootScript).
+    /// Run against the test server: every launch starts empty unless LIFTLOG_KEEP_STATE=1 (reinstall-over test).
     static let isUITest = ProcessInfo.processInfo.environment["LIFTLOG_TEST_SERVER"] != nil
+    static let resetUITestState = isUITest && ProcessInfo.processInfo.environment["LIFTLOG_KEEP_STATE"] != "1"
     /// Unit tests supply their own workout; the page would replace it.
     static let isUnitTest = ProcessInfo.processInfo.environment["LIFTLOG_UNIT_TEST"] == "1"
     #else
@@ -125,7 +126,7 @@ final class BridgeViewController: CAPBridgeViewController {
               let json = String(data: data, encoding: .utf8) else { return }
         var source = "window.__liftlogBoot = \(json);"
         #if DEBUG
-        if PageHost.isUITest { source += "localStorage.clear();" }
+        if PageHost.resetUITestState { source += "localStorage.clear();" }
         #endif
         webView?.configuration.userContentController.addUserScript(
             WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)

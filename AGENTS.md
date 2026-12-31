@@ -17,20 +17,30 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
   after foregrounding), missing `-30s` button in the rest bar, rest timer starting after an exercise's final set,
   Watch lacking warm-up boxes/sync, and clarifying minimized zero haptics/alerts.
 - Issue #9 fixes (branch `mc/issue-9`):
-  - **Stale web-asset / cache prevention (A1/A2):** `scripts/build-web.mjs` stamps `?v=<buildSha>` onto every local
-    stylesheet and script URL in `build/public/index.html`; `web/native/native-pre.js` neutralizes upstream
-    `main.js`'s `navigator.serviceWorker.register('./sw.js')` and clears any stale service worker registrations and
-    `CacheStorage` entries; `BridgeViewController` (`WebAssetCache` in `ios/App/LiftLogApp.swift`) clears `URLCache`
-    and WebKit disk/memory/fetch/offline/service-worker caches whenever `LiftLogBuild` changes (fresh install or
-    reinstall-over) while preserving `localStorage`, `IndexedDB`, and cookies. The coral-red stopwatch icon badge is
-    kept as a visual distinction from the Safari PWA.
-  - **Dynamic Island / Live Activity overtime color:** Added explicit `isOvertime: Bool` to
-    `RestActivityAttributes.ContentState` (previously identical before/after zero, so ActivityKit skipped re-rendering
-    red even after foregrounding), prefixed overtime with `+` (`Text("+\(endsAt, style: .timer)")`), and added a
-    zero-crossing timer + bounded `beginBackgroundTask` (<=35s window) in `RestController`. Platform limit: for long
-    rests suspended >30s without APNs push (unavailable on free signing) or `HKWorkoutSession` (HealthKit out of
-    scope), iOS evaluates `staleDate` lazily, so the digits flip to count-up at exact zero and the red color updates
-    when iOS evaluates `staleDate` or on any wake/app open.
+  - **Initial `f381010` Settings/timer observation (A1 — root cause NOT established) & reinstall-over precautions (A2):**
+    The mechanism that hid the `Server` and `Rest timer` sections on Nick's first `f381010` install before they later
+    appeared has **not been reproduced or established**. Ruled out by code and CI inspection: (a) missing scripts or
+    Settings markup (`f381010:scripts/build-web.mjs`, `f381010:web/native/native-ui.js`, and CI run `52616980388`
+    confirm `public/index.html`, `public/native/native-ui.js`, and both sections were bundled); (b) bundled `sw.js`
+    (already deleted by `build-web.mjs` at `f381010`); (c) prior native build leaving stale HTTP cache (`f381010` was
+    the first real-device install, and `@capacitor/ios` 9.2.1 `WebViewAssetHandler.swift:63` already sends
+    `Cache-Control: no-cache`); (d) JS boot crash or `BridgeViewController` registration order (`capacitorDidLoad()`
+    registers `LiftLogPlugin` and `.atDocumentStart` boot script before `loadWebView()`, and `native-ui.js` renders
+    both Settings sections even with empty boot state or no plugin). Kept as **precautions** for future reinstall-overs:
+    `?v=<buildSha>` asset versioning in `scripts/build-web.mjs`, neutralizing `navigator.serviceWorker.register` +
+    clearing `CacheStorage` in `web/native/native-pre.js`, `WebAssetCache` + `BridgeViewController.purgeAssetCacheIfNeeded()`
+    in `ios/App/LiftLogApp.swift` (clears `URLCache` and WebKit asset caches on `LiftLogBuild` change while keeping
+    `localStorage`, `IndexedDB`, and cookies — exercised end-to-end by `LiftLogReinstallUITests` in CI), and the
+    coral-red stopwatch icon badge distinguishing the native app from the Safari PWA.
+  - **Dynamic Island / Live Activity overtime color:** Confirmed root cause: `RestActivityAttributes.ContentState` had
+    no `isOvertime` field (identical before/after zero, so ActivityKit skipped re-rendering red even after
+    foregrounding), and no background zero update was scheduled. Added explicit `isOvertime: Bool` to `ContentState`,
+    prefixed overtime with `+` (`Text("+\(endsAt, style: .timer)")`), and added `zeroTimer` + bounded
+    `beginBackgroundTask` (<=35s window) in `RestController` both on `didEnterBackground` and inside `scheduleZeroUpdate()`
+    when a rest is started or extended while already backgrounded (e.g., Lock Screen `+30s`, Watch 30s warm-up).
+    Platform limit: for long rests suspended >30s without APNs push (unavailable on free signing) or `HKWorkoutSession`
+    (HealthKit out of scope), iOS evaluates `staleDate` lazily, so the digits flip to count-up at exact zero and the
+    red color updates when iOS evaluates `staleDate` or on any wake/app open.
   - **In-app rest bar `-30s` control:** Added `RestSession.shorten(at:)`, `LiftLogPlugin.shorten`, and `-30s` beside
     `+30s` in `drawRestBar()`. Rule: subtracts 30s from remaining countdown, clamping at zero (never invents overtime);
     no-op when already in overtime (`+30s` still erases accrued overtime by design).
@@ -50,7 +60,8 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
     WatchConnectivity initial sync retry + `transferUserInfo` fallback in `PhoneLink` / `WatchLink` and extended
     `pair-test.sh` / `Debug.swift` to verify 3/3 Watch warm-ups confirmed by phone before Set 1/2 + undo.
 - Tests: 51 Node (`npm test`: 29 web, 3 simulator script, 13 IPA inspection, 6 artifact resolution), 39 shared rules
-  (`Core`), 11 intent tests and 4 UI tests in the iPhone simulator, one paired-simulator phone+Watch script.
+  (`Core`), 12 intent tests and 6 UI tests (4 main + 2 reinstall-over) in the iPhone simulator, one paired-simulator
+  phone+Watch script.
 - Linux IPA static inspection: `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` and
   `scripts/ipa-parsers.mjs` on `ubuntu-latest` against built unsigned IPAs (see `docs/ipa-inspection.md`). Real-device
   criteria for the new build remain UNVERIFIED until Nick reinstalls and retests.
