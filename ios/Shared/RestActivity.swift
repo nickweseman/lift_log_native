@@ -11,14 +11,42 @@ struct RestActivityAttributes: ActivityAttributes {
         var banked: TimeInterval
         /// What "Log set" would log; nil hides the logging buttons.
         var next: NextSet?
-        /// Explicit overtime flag so ActivityKit sees a distinct ContentState at zero and re-renders red.
-        var isOvertime: Bool = false
+        /// Explicit phase so ActivityKit sees a distinct ContentState at each boundary (target and target+allowance)
+        /// and re-renders green -> amber -> red.
+        var phase: RestPhase = .resting
 
-        init(timer: RestTimer, banked: TimeInterval, next: NextSet?, isOvertime: Bool = false) {
+        var isOvertime: Bool { phase == .overtime }
+
+        init(timer: RestTimer, banked: TimeInterval, next: NextSet?, phase: RestPhase = .resting) {
             self.timer = timer
             self.banked = banked
             self.next = next
-            self.isOvertime = isOvertime
+            self.phase = phase
+        }
+
+        private enum CodingKeys: String, CodingKey {
+            case timer, banked, next, phase, isOvertime
+        }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            timer = try c.decode(RestTimer.self, forKey: .timer)
+            banked = try c.decode(TimeInterval.self, forKey: .banked)
+            next = try c.decodeIfPresent(NextSet.self, forKey: .next)
+            if let decodedPhase = try c.decodeIfPresent(RestPhase.self, forKey: .phase) {
+                phase = decodedPhase
+            } else {
+                let legacyOver = try c.decodeIfPresent(Bool.self, forKey: .isOvertime) ?? false
+                phase = legacyOver ? .overtime : .resting
+            }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var c = encoder.container(keyedBy: CodingKeys.self)
+            try c.encode(timer, forKey: .timer)
+            try c.encode(banked, forKey: .banked)
+            try c.encodeIfPresent(next, forKey: .next)
+            try c.encode(phase, forKey: .phase)
         }
     }
 }

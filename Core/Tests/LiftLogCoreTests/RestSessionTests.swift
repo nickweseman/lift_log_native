@@ -206,40 +206,253 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(clockText(-3) == "0:00")
 }
 
-@Test func watchTimerIntervalCoversCountdownOvertimeAndEdgeCases() {
-    var s = resting(150)
+@Test func setAllowanceFormulaDefaultsCustomClampingAndUnilateral() {
+    let def = SetAllowance.default
+    #expect(def.setupSeconds == 10)
+    #expect(def.perRepSeconds == 4)
+    #expect(def.seconds(forReps: 7) == 38)
+    #expect(def.seconds(forReps: 5) == 30)
+    #expect(def.seconds(forReps: 10) == 50)
+    #expect(def.seconds(forReps: 0) == 10)
+    #expect(def.seconds(forReps: -3) == 10)
+    // Unilateral per-side exercises sum both sides
+    #expect(def.seconds(forReps: 8, repsL: 7) == 70)
+
+    // Custom settings and clamping
+    let custom = SetAllowance(setupSeconds: 15, perRepSeconds: 3)
+    #expect(custom.seconds(forReps: 8) == 39)
+    let zeroed = SetAllowance(setupSeconds: -5, perRepSeconds: -2)
+    #expect(zeroed.setupSeconds == 0)
+    #expect(zeroed.perRepSeconds == 0)
+    #expect(zeroed.seconds(forReps: 10) == 0)
+    let capped = SetAllowance(setupSeconds: 999, perRepSeconds: 99)
+    #expect(capped.setupSeconds == SetAllowance.maxSetup)
+    #expect(capped.perRepSeconds == SetAllowance.maxPerRep)
+}
+
+@Test func phaseTransitionsAndOvertimeBoundariesWithAllowance() {
+    // Target 150s, 7 prefilled reps -> 38s allowance -> overtime starts at 188s
+    var s = RestSession()
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150,
+            allowanceSeconds: SetAllowance.default.seconds(forReps: 7), at: t0)
     let timer = s.current!
-    let countdown = timer.watchTimerInterval(isOver: false)
-    #expect(countdown.lowerBound == t0)
-    #expect(countdown.upperBound == at(150))
+    #expect(timer.allowanceSeconds == 38)
+    #expect(timer.endsAt == at(150))
+    #expect(timer.overtimeStartsAt == at(188))
 
-    let overtime = timer.watchTimerInterval(isOver: true)
-    #expect(overtime.lowerBound == at(150))
-    #expect(overtime.upperBound == at(150 + RestSession.abandonedAfter))
-    // Countdown and overtime ranges meet at endsAt with zero gap so dual-interval Smart Stack
-    // views transition cleanly from countdown to system-driven overtime without waking the app.
-    #expect(countdown.upperBound == overtime.lowerBound)
+    // Resting phase (before target)
+    #expect(timer.phase(at: at(0)) == .resting)
+    #expect(timer.phase(at: at(149.9)) == .resting)
+    #expect(!timer.hasReachedTarget(at: at(149.9)))
+    #expect(!timer.isOver(at: at(149.9)))
+    #expect(timer.overtime(at: at(149.9)) == 0)
+    #expect(timer.nextPhaseTransition(after: at(10)) == at(150))
 
-    // Extend from overtime resets countdown bounds cleanly to the new endsAt
-    s.extend(at: at(200))
+    // Exact target boundary (t = 150): transitions resting -> allowance
+    #expect(timer.phase(at: at(150)) == .allowance)
+    #expect(timer.hasReachedTarget(at: at(150)))
+    #expect(!timer.isOver(at: at(150)))
+    #expect(timer.remaining(at: at(150)) == 0)
+    #expect(timer.allowanceRemaining(at: at(150)) == 38)
+    #expect(timer.allowanceElapsed(at: at(150)) == 0)
+    #expect(timer.overtime(at: at(150)) == 0)
+    #expect(s.totalOvertime(at: at(150)) == 0)
+    #expect(timer.nextPhaseTransition(after: at(150)) == at(188))
+
+    // Mid-allowance (t = 170): 18s allowance remaining, 0 overtime
+    #expect(timer.phase(at: at(170)) == .allowance)
+    #expect(timer.allowanceRemaining(at: at(170)) == 18)
+    #expect(timer.allowanceElapsed(at: at(170)) == 20)
+    #expect(timer.overtime(at: at(170)) == 0)
+    #expect(s.totalOvertime(at: at(170)) == 0)
+
+    // Just before target + allowance (t = 187.9): still allowance, 0 overtime
+    #expect(timer.phase(at: at(187.9)) == .allowance)
+    #expect(!timer.isOver(at: at(187.9)))
+    #expect(timer.overtime(at: at(187.9)) == 0)
+
+    // Exact target + allowance boundary (t = 188): transitions allowance -> overtime, 0s overtime
+    #expect(timer.phase(at: at(188)) == .overtime)
+    #expect(timer.isOver(at: at(188)))
+    #expect(timer.allowanceRemaining(at: at(188)) == 0)
+    #expect(timer.overtime(at: at(188)) == 0)
+    #expect(s.totalOvertime(at: at(188)) == 0)
+    #expect(timer.nextPhaseTransition(after: at(188)) == nil)
+
+    // Target + allowance + 20s (t = 208): exactly 20s overtime
+    #expect(timer.phase(at: at(208)) == .overtime)
+    #expect(timer.overtime(at: at(208)) == 20)
+    #expect(s.totalOvertime(at: at(208)) == 20)
+}
+
+@Test func recordedOvertimeExcludesAllowanceAndUsesActualLoggedReps() {
+    let allowance = SetAllowance.default
+    // Exact target + allowance -> 0 banked overtime
+    var exact = RestSession()
+    exact.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150,
+                allowanceSeconds: allowance.seconds(forReps: 7), at: t0) // 150 + 38 = 188
+    exact.start(key: "set:a:1", label: "Row", kind: .working, seconds: 150,
+                allowanceSeconds: allowance.seconds(forReps: 7),
+                previousAllowance: allowance.seconds(forReps: 7), at: at(188))
+    #expect(exact.banked == 0)
+
+    // Target + allowance + 20s -> 20s banked overtime
+    var over = RestSession()
+    over.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150,
+               allowanceSeconds: allowance.seconds(forReps: 7), at: t0)
+    over.start(key: "set:a:1", label: "Row", kind: .working, seconds: 150,
+               allowanceSeconds: allowance.seconds(forReps: 7),
+               previousAllowance: allowance.seconds(forReps: 7), at: at(208))
+    #expect(over.banked == 20)
+
+    // Prefilled 7 reps (38s), but actually logged 10 reps (50s) at t = 200 -> 0s banked (150 + 50 == 200)
+    var moreReps = RestSession()
+    moreReps.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150,
+                   allowanceSeconds: allowance.seconds(forReps: 7), at: t0)
+    moreReps.start(key: "set:a:1", label: "Row", kind: .working, seconds: 150,
+                   allowanceSeconds: allowance.seconds(forReps: 8),
+                   previousAllowance: allowance.seconds(forReps: 10), at: at(200))
+    #expect(moreReps.banked == 0)
+
+    // Prefilled 10 reps (50s), but actually logged 5 reps (30s) at t = 200 -> 20s banked (200 - (150 + 30))
+    var fewerReps = RestSession()
+    fewerReps.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150,
+                    allowanceSeconds: allowance.seconds(forReps: 10), at: t0)
+    fewerReps.stopForFinalSet(key: "set:a:1", previousAllowance: allowance.seconds(forReps: 5), at: at(200))
+    #expect(fewerReps.banked == 20)
+    #expect(fewerReps.current == nil)
+}
+
+@Test func repCountChangeMidRestRecomputesAllowanceAndPhase() {
+    let allowance = SetAllowance.default
+    var s = RestSession()
+    // Start with 8 prefilled reps (42s allowance -> overtime at 192s)
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150,
+            allowanceSeconds: allowance.seconds(forReps: 8), at: t0)
+    // At t = 185s: inside allowance (7s remaining)
+    #expect(s.current!.phase(at: at(185)) == .allowance)
+    #expect(s.current!.allowanceRemaining(at: at(185)) == 7)
+
+    // Reduce prefilled reps to 5 (30s allowance -> overtime at 180s): immediately flips to overtime +5s!
+    s.setAllowance(allowance.seconds(forReps: 5))
+    #expect(s.current!.phase(at: at(185)) == .overtime)
+    #expect(s.current!.overtime(at: at(185)) == 5)
+
+    // Increase prefilled reps to 10 (50s allowance -> overtime at 200s): back inside allowance (15s remaining)!
+    s.setAllowance(allowance.seconds(forReps: 10))
+    #expect(s.current!.phase(at: at(185)) == .allowance)
+    #expect(s.current!.allowanceRemaining(at: at(185)) == 15)
+    #expect(s.current!.overtime(at: at(185)) == 0)
+
+    // Warm-ups also receive allowance and support live updates; timer tests stay at 0
+    var wu = RestSession()
+    wu.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30,
+             allowanceSeconds: allowance.seconds(forReps: 10), allowanceReps: 10, at: t0)
+    #expect(wu.current!.allowanceSeconds == 50)
+    #expect(wu.current!.allowanceReps == 10)
+    #expect(wu.current!.phase(at: at(29)) == .resting)
+    #expect(wu.current!.phase(at: at(30)) == .allowance)
+    #expect(wu.current!.allowanceRemaining(at: at(35)) == 45)
+    #expect(wu.current!.phase(at: at(80)) == .overtime)
+    #expect(wu.current!.overtime(at: at(95)) == 15)
+    #expect(wu.totalOvertime(at: at(95)) == 0) // warm-up overtime never counts toward session total
+    wu.setAllowance(40, reps: 7)
+    #expect(wu.current!.allowanceSeconds == 40)
+    #expect(wu.current!.allowanceReps == 7)
+    wu.stop(at: at(95))
+    #expect(wu.banked == 0)
+
+    // Timer tests stay at 0 allowance and ignore setAllowance
+    var t = resting(10, kind: .test)
+    t.setAllowance(40, reps: 7)
+    #expect(t.current!.allowanceSeconds == 0)
+    #expect(t.current!.allowanceReps == nil)
+}
+
+@Test func extendShortenPauseAndHapticsWithAllowance() {
+    var s = RestSession()
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150, allowanceSeconds: 38, at: t0)
+
+    // Haptic at target (150s) is unchanged; overtime minutes count from overtimeStartsAt (188s)
+    #expect(s.nextMark(after: at(5)) == at(150))
+    #expect(s.nextMark(after: at(150)) == at(248)) // 188 + 60, no false overtime buzz during allowance
+    #expect(s.nextMark(after: at(188)) == at(248))
+    #expect(s.nextMark(after: at(250)) == at(308))
+
+    // Pause during allowance freezes allowance countdown and resumes cleanly
+    s.togglePause(at: at(160)) // 28s of allowance left
+    #expect(s.current!.phase(at: at(500)) == .allowance)
+    #expect(s.current!.allowanceRemaining(at: at(500)) == 28)
+    s.togglePause(at: at(500)) // shifts endsAt by +340 -> endsAt = 490, overtimeStartsAt = 528
+    #expect(s.current!.allowanceRemaining(at: at(500)) == 28)
+    #expect(s.current!.phase(at: at(528)) == .overtime)
+
+    // -30s in allowance is a no-op; +30s in allowance exits to 30s resting followed by full 38s allowance
+    s.shorten(at: at(510))
+    #expect(s.current!.allowanceRemaining(at: at(510)) == 18)
+    s.extend(at: at(510))
+    #expect(s.current!.phase(at: at(510)) == .resting)
+    #expect(s.current!.remaining(at: at(510)) == 30)
+    #expect(s.current!.endsAt == at(540))
+    #expect(s.current!.overtimeStartsAt == at(578))
+
+    // +30s in overtime erases accrued overtime and resets to 30s resting + full 38s allowance
+    #expect(s.totalOvertime(at: at(600)) == 22)
+    s.extend(at: at(600))
+    #expect(s.current!.phase(at: at(600)) == .resting)
+    #expect(s.current!.remaining(at: at(600)) == 30)
+    #expect(s.totalOvertime(at: at(600)) == 0)
+    #expect(s.current!.overtimeStartsAt == at(668))
+}
+
+@Test func watchTimerIntervalCoversAllThreePhasesAndEdgeCases() {
+    var s = RestSession()
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150, allowanceSeconds: 38, allowanceReps: 7, at: t0)
+    let timer = s.current!
+    let restingRange = timer.watchTimerInterval(for: .resting)
+    let allowanceRange = timer.watchTimerInterval(for: .allowance)
+    let overtimeRange = timer.watchTimerInterval(for: .overtime)
+    #expect(restingRange == t0...at(150))
+    #expect(allowanceRange == at(150)...at(188))
+    #expect(overtimeRange == at(188)...at(188 + RestSession.abandonedAfter))
+    // Zero-gap continuity across all three intervals so inline Smart Stack / Lock Screen ranges stay accurate when suspended
+    #expect(restingRange.upperBound == allowanceRange.lowerBound)
+    #expect(allowanceRange.upperBound == overtimeRange.lowerBound)
+
+    // Extend from overtime resets all three ranges cleanly with zero gaps
+    s.extend(at: at(220))
     let extended = s.current!
-    #expect(extended.watchTimerInterval(isOver: false) == t0...at(230))
-    #expect(extended.watchTimerInterval(isOver: true) == at(230)...at(230 + RestSession.abandonedAfter))
-    #expect(extended.watchTimerInterval(isOver: false).upperBound == extended.watchTimerInterval(isOver: true).lowerBound)
+    #expect(extended.watchTimerInterval(for: .resting) == t0...at(250))
+    #expect(extended.watchTimerInterval(for: .allowance) == at(250)...at(288))
+    #expect(extended.watchTimerInterval(for: .overtime) == at(288)...at(288 + RestSession.abandonedAfter))
 
     // Shortening to zero clamps cleanly without producing an invalid range
     var short = resting(20)
     short.shorten(at: at(5))
     let clamped = short.current!
-    #expect(clamped.watchTimerInterval(isOver: false) == t0...at(5))
-    #expect(clamped.watchTimerInterval(isOver: true) == at(5)...at(5 + RestSession.abandonedAfter))
-    #expect(clamped.watchTimerInterval(isOver: false).upperBound == clamped.watchTimerInterval(isOver: true).lowerBound)
+    #expect(clamped.watchTimerInterval(for: .resting) == t0...at(5))
+    #expect(clamped.watchTimerInterval(for: .allowance) == at(5)...at(5))
+    #expect(clamped.watchTimerInterval(for: .overtime) == at(5)...at(5 + RestSession.abandonedAfter))
 
-    // Defensive guard when startedAt > endsAt (synthetic/skewed input): lowerBound never exceeds upperBound
-    let skewed = RestTimer(key: "k", label: "Row", kind: .working, startedAt: at(100), endsAt: at(60))
-    #expect(skewed.watchTimerInterval(isOver: false) == at(60)...at(60))
-    #expect(skewed.watchTimerInterval(isOver: true) == at(60)...at(60 + RestSession.abandonedAfter))
-    #expect(skewed.watchTimerInterval(isOver: false).upperBound == skewed.watchTimerInterval(isOver: true).lowerBound)
+    // Defensive guard when startedAt > endsAt (skewed input)
+    let skewed = RestTimer(key: "k", label: "Row", kind: .working, startedAt: at(100), endsAt: at(60), allowanceSeconds: 0)
+    #expect(skewed.watchTimerInterval(for: .resting) == at(60)...at(60))
+    #expect(skewed.watchTimerInterval(for: .allowance) == at(60)...at(60))
+    #expect(skewed.watchTimerInterval(for: .overtime) == at(60)...at(60 + RestSession.abandonedAfter))
+    #expect(skewed.watchTimerInterval(for: .resting).upperBound == skewed.watchTimerInterval(for: .allowance).lowerBound)
+    #expect(skewed.watchTimerInterval(for: .allowance).upperBound == skewed.watchTimerInterval(for: .overtime).lowerBound)
+}
+
+@Test func legacyRestTimerWithoutAllowanceDecodesWithZeroAllowance() throws {
+    let original = RestTimer(key: "k", label: "Row", kind: .working, startedAt: t0, endsAt: at(120))
+    let data = try JSONEncoder().encode(original)
+    // Strip allowanceSeconds to simulate persisted data from an older build
+    var obj = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+    obj.removeValue(forKey: "allowanceSeconds")
+    let legacyData = try JSONSerialization.data(withJSONObject: obj)
+    let decoded = try JSONDecoder().decode(RestTimer.self, from: legacyData)
+    #expect(decoded.allowanceSeconds == 0)
+    #expect(decoded.phase(at: at(120)) == .overtime)
 }
 
 @Test func serverAddress() {

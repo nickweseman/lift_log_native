@@ -10,6 +10,7 @@ struct SetLogger: View {
     @State private var reps = 0
     @State private var repsL = 0
     @State private var editingLeft = false
+    @State private var repsEdited = false
     @State private var crown = 0.0
     @State private var skipWarmups = false
     @FocusState private var focused: Bool
@@ -22,6 +23,10 @@ struct SetLogger: View {
     var body: some View {
         let next = exercise.next
         let warmupIndex = exercise.loggedCount == 0 && !skipWarmups ? exercise.nextWarmupIndex : nil
+        // Previous-set proxy is the default displayed allowance; only override after the user edits reps here.
+        let liveAllowance: TimeInterval? = (warmupIndex == nil && repsEdited)
+            ? phone.state.allowance.seconds(forReps: reps, repsL: next.row.repsL == nil ? nil : repsL)
+            : nil
         VStack(spacing: 3) {
             Button(action: pick) {
                 HStack(spacing: 4) {
@@ -31,7 +36,7 @@ struct SetLogger: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Choose another exercise")
-            RestLine()
+            RestLine(exerciseID: exercise.id, liveAllowance: liveAllowance)
             if let warmupIndex {
                 warmupBody(index: warmupIndex, step: exercise.warmups[warmupIndex])
             } else {
@@ -64,12 +69,19 @@ struct SetLogger: View {
         .digitalCrownRotation($crown, from: 1, through: 100, by: 1, sensitivity: .low,
                               isContinuous: false, isHapticFeedbackEnabled: true)
         .onAppear { focused = true }
-        .onChange(of: crown) { set(Int(crown.rounded())) }
+        .onChange(of: crown) {
+            let nextValue = Int(crown.rounded())
+            if nextValue != value {
+                set(nextValue)
+                repsEdited = true
+            }
+        }
         .onChange(of: exercise.id) { skipWarmups = false }
         .onChange(of: Target(exercise: exercise.id, set: next.index, reps: next.row.reps, repsL: next.row.repsL), initial: true) { _, target in
             reps = max(1, target.reps)
             repsL = max(1, target.repsL ?? target.reps)
             editingLeft = false
+            repsEdited = false
             crown = Double(reps)
         }
     }
@@ -130,8 +142,12 @@ struct SetLogger: View {
 
     private func step(_ symbol: String, _ change: Int) -> some View {
         Button {
+            let before = value
             set(value + change)
-            crown = Double(value)
+            if value != before {
+                repsEdited = true
+                crown = Double(value)
+            }
         } label: {
             Image(systemName: symbol).font(.title3.weight(.bold)).frame(width: 46, height: 40)
                 .background(.gray.opacity(0.3), in: .rect(cornerRadius: 12))
@@ -177,19 +193,57 @@ struct SetLogger: View {
 
 struct RestLine: View {
     @EnvironmentObject private var phone: PhoneLink
+    var exerciseID: String
+    var liveAllowance: TimeInterval?
+
+    private static let allowanceAmber = Color(red: 1.0, green: 0.78, blue: 0.24)
+
+    private func effectiveTimer(_ base: RestTimer) -> RestTimer {
+        guard base.kind != .test, let liveAllowance,
+              base.key.hasPrefix("set:\(exerciseID):") || base.key.hasPrefix("warmup:\(exerciseID):") || base.key == "shortcut"
+        else { return base }
+        var copy = base
+        copy.allowanceSeconds = liveAllowance
+        return copy
+    }
+
+    private func color(for phase: RestPhase) -> Color {
+        switch phase {
+        case .resting: .green
+        case .allowance: Self.allowanceAmber
+        case .overtime: .red
+        }
+    }
+
+    private func clockString(for timer: RestTimer, phase: RestPhase, at date: Date) -> String {
+        switch phase {
+        case .resting: clockText(timer.remaining(at: date).rounded(.up))
+        case .allowance: clockText(timer.allowanceRemaining(at: date).rounded(.up))
+        case .overtime: "+" + clockText(timer.overtime(at: date))
+        }
+    }
+
+    private func accessibilityText(for phase: RestPhase, restText: String) -> String {
+        switch phase {
+        case .resting: "Rest remaining \(restText)"
+        case .allowance: "Set time allowance \(restText)"
+        case .overtime: "Rest overtime \(restText)"
+        }
+    }
 
     var body: some View {
         let rest = phone.state.rest
-        if let timer = rest.current {
+        if let base = rest.current {
+            let timer = effectiveTimer(base)
             TimelineView(.periodic(from: min(timer.startedAt, timer.endsAt), by: 1)) { context in
-                let over = timer.isOver(at: context.date)
-                let restText = over ? "+" + clockText(timer.overtime(at: context.date))
-                    : clockText(timer.remaining(at: context.date).rounded(.up))
+                let phase = timer.phase(at: context.date)
+                let restText = clockString(for: timer, phase: phase, at: context.date)
+                let overSeconds = rest.banked + (timer.kind == .working ? timer.overtime(at: context.date) : 0)
                 HStack(alignment: .center, spacing: 6) {
                     HStack(spacing: 2) {
                         Text(restText)
                             .font(.system(size: 30, weight: .bold))
-                            .foregroundStyle(over ? .red : .green)
+                            .foregroundStyle(color(for: phase))
                         if timer.pausedAt != nil {
                             Image(systemName: "pause.fill")
                                 .font(.caption2)
@@ -197,8 +251,8 @@ struct RestLine: View {
                         }
                     }
                     .accessibilityElement(children: .combine)
-                    .accessibilityLabel(over ? "Rest overtime \(restText)" : "Rest remaining \(restText)")
-                    sessionMetrics(rest: rest, at: context.date)
+                    .accessibilityLabel(accessibilityText(for: phase, restText: restText))
+                    sessionMetrics(overSeconds: overSeconds, sessionSeconds: rest.sessionElapsed(at: context.date) ?? 0)
                 }
                 .monospacedDigit()
                 .lineLimit(1)
@@ -211,7 +265,8 @@ struct RestLine: View {
                     Text("No rest")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
-                    sessionMetrics(rest: rest, at: context.date)
+                    sessionMetrics(overSeconds: rest.totalOvertime(at: context.date),
+                                   sessionSeconds: rest.sessionElapsed(at: context.date) ?? 0)
                 }
                 .monospacedDigit()
                 .lineLimit(1)
@@ -227,9 +282,9 @@ struct RestLine: View {
     }
 
     @ViewBuilder
-    private func sessionMetrics(rest: RestSession, at now: Date) -> some View {
-        let overText = clockText(rest.totalOvertime(at: now))
-        let sessionText = clockText(rest.sessionElapsed(at: now) ?? 0)
+    private func sessionMetrics(overSeconds: TimeInterval, sessionSeconds: TimeInterval) -> some View {
+        let overText = clockText(overSeconds)
+        let sessionText = clockText(sessionSeconds)
         VStack(alignment: .leading, spacing: 0) {
             Text("over \(overText)")
                 .accessibilityLabel("Total overage \(overText)")

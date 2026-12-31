@@ -21,13 +21,16 @@ struct Provider: TimelineProvider {
         completion(ComplicationEntry(date: .now, state: ComplicationStore.load()))
     }
 
-    /// Entries for now, the turn to red at zero, and giving up on a forgotten rest. The app asks for a new
-    /// timeline whenever something changes.
+    /// Entries for now, target zero (green -> amber allowance or red), overtime start (amber -> red),
+    /// and giving up on a forgotten rest. The app asks for a new timeline whenever something changes.
     func getTimeline(in context: Context, completion: @escaping (Timeline<ComplicationEntry>) -> Void) {
         let state = ComplicationStore.load()
         var dates = [Date.now]
         if let rest = state?.rest, rest.pausedAt == nil {
-            dates += [rest.endsAt, rest.endsAt.addingTimeInterval(RestSession.abandonedAfter + 1)].filter { $0 > .now }
+            var transitions = [rest.endsAt]
+            if rest.allowanceSeconds > 0 { transitions.append(rest.overtimeStartsAt) }
+            transitions.append(rest.overtimeStartsAt.addingTimeInterval(RestSession.abandonedAfter + 1))
+            dates += transitions.filter { $0 > .now }
         }
         completion(Timeline(entries: dates.map { ComplicationEntry(date: $0, state: state) }, policy: .never))
     }

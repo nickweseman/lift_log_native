@@ -58,8 +58,9 @@ final class WatchLink: NSObject {
     }
 
     private func state(rest: RestSession) -> PhoneState {
-        let shown = PhoneState(workout: workout).applying(journal.pending)
-        return PhoneState(workout: shown.workout, rest: rest, handled: journal.handled, haptics: Settings.haptics)
+        let shown = PhoneState(workout: workout, allowance: Settings.allowance).applying(journal.pending)
+        return PhoneState(workout: shown.workout, rest: rest, handled: journal.handled,
+                          haptics: Settings.haptics, allowance: Settings.allowance)
     }
 
     // MARK: To the Watch

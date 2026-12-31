@@ -32,12 +32,14 @@ final class LiveActivityDriver {
             for activity in RestActivity.activities { await activity.end(nil, dismissalPolicy: .immediate) }
             return
         }
-        // `isOvertime` makes the zero-crossing ContentState distinct so ActivityKit always re-renders red
-        // when updated at zero or on wake. `staleDate` is kept as a secondary hint for longer suspended rests.
-        let isOver = timer.isOver(at: .now)
-        let staleDate = !isOver && timer.pausedAt == nil ? timer.endsAt : nil
+        // `phase` makes each phase-crossing ContentState distinct so ActivityKit always re-renders
+        // green -> amber (allowance) -> red (overtime) when updated at each boundary or on wake.
+        // `staleDate` is set to the next boundary as a secondary hint for longer suspended rests.
+        let now = Date.now
+        let phase = timer.phase(at: now)
+        let staleDate = timer.nextPhaseTransition(after: now)
         let content = ActivityContent(
-            state: RestActivityAttributes.ContentState(timer: timer, banked: session.banked, next: next, isOvertime: isOver),
+            state: RestActivityAttributes.ContentState(timer: timer, banked: session.banked, next: next, phase: phase),
             staleDate: staleDate
         )
         if let live {

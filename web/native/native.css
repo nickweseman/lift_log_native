@@ -22,6 +22,10 @@
   border-radius: var(--r-lg);
   box-shadow: 0 6px 24px rgb(0 0 0 / 45%);
 }
+.restbox.allowance {
+  background: #332509;
+  border-color: #f5b82e;
+}
 .restbox.over {
   background: #3a1719;
   border-color: #ff5a5f;
@@ -41,6 +45,9 @@
   font-size: 30px;
   line-height: 1.1;
   font-variant-numeric: tabular-nums;
+}
+.allowance .resttime {
+  color: #ffd054;
 }
 .over .resttime {
   color: #ff6b70;

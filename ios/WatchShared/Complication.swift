@@ -30,24 +30,38 @@ struct ComplicationEntry: TimelineEntry {
     let state: ComplicationState?
 
     var rest: RestTimer? {
-        state?.rest.flatMap { $0.pausedAt == nil && date.timeIntervalSince($0.endsAt) > RestSession.abandonedAfter ? nil : $0 }
+        state?.rest.flatMap {
+            $0.pausedAt == nil && date.timeIntervalSince($0.overtimeStartsAt) > RestSession.abandonedAfter ? nil : $0
+        }
     }
-    var isOver: Bool { rest?.isOver(at: date) ?? false }
-    var color: Color { isOver ? .red : .green }
+    var phase: RestPhase { rest?.phase(at: date) ?? .resting }
+    var isOver: Bool { phase == .overtime }
+    var color: Color {
+        switch phase {
+        case .resting: .green
+        case .allowance: Color(red: 1.0, green: 0.78, blue: 0.24)
+        case .overtime: .red
+        }
+    }
 
     /// Uses `Text(timerInterval:...)` instead of `style: .timer`, expected to keep digital `m:ss` / `+m:ss`
-    /// formatting instead of relative prose ("<1 minute", "1 minute") on watchOS (to be confirmed on wrist).
-    /// WidgetKit switches entries at `rest.endsAt` via `Provider.getTimeline`, so overtime starts at zero
-    /// without waking the app.
+    /// formatting instead of relative prose ("<1 min...", "1 minute") on watchOS (to be confirmed on wrist).
+    /// WidgetKit switches entries at `rest.endsAt` and `rest.overtimeStartsAt` via `Provider.getTimeline`.
     @ViewBuilder var time: some View {
         if let rest, let pausedAt = rest.pausedAt {
-            Text((isOver ? "+" : "")
-                + clockText(isOver ? rest.overtime(at: pausedAt) : rest.remaining(at: pausedAt).rounded(.up)))
+            switch phase {
+            case .resting:
+                Text(clockText(rest.remaining(at: pausedAt).rounded(.up)))
+            case .allowance:
+                Text(clockText(rest.allowanceRemaining(at: pausedAt).rounded(.up)))
+            case .overtime:
+                Text("+" + clockText(rest.overtime(at: pausedAt)))
+            }
         } else if let rest {
-            if isOver {
-                Text("+\(timerInterval: rest.watchTimerInterval(isOver: true), pauseTime: nil, countsDown: false, showsHours: false)")
+            if phase == .overtime {
+                Text("+\(timerInterval: rest.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
             } else {
-                Text(timerInterval: rest.watchTimerInterval(isOver: false), pauseTime: nil, countsDown: true, showsHours: false)
+                Text(timerInterval: rest.watchTimerInterval(for: phase), pauseTime: nil, countsDown: true, showsHours: false)
             }
         }
     }
@@ -76,6 +90,15 @@ enum ComplicationView {
     struct Rectangular: View {
         let entry: ComplicationEntry
 
+        private var label: String {
+            if entry.rest?.pausedAt != nil { return "paused" }
+            switch entry.phase {
+            case .resting: return "rest"
+            case .allowance: return "set"
+            case .overtime: return "over"
+            }
+        }
+
         var body: some View {
             HStack {
                 VStack(alignment: .leading, spacing: 0) {
@@ -85,7 +108,7 @@ enum ComplicationView {
                     } else {
                         HStack {
                             entry.time.font(.title3.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(entry.color)
-                            Text(entry.rest?.pausedAt != nil ? "paused" : entry.isOver ? "over" : "rest").foregroundStyle(.secondary)
+                            Text(label).foregroundStyle(.secondary)
                         }
                     }
                 }

@@ -7,15 +7,22 @@ const REST_COMPOUND = 150,
   REST_MIN = 15,
   REST_MAX = 600;
 
+const ALLOWANCE_SETUP_DEFAULT = 10,
+  ALLOWANCE_SETUP_MIN = 0,
+  ALLOWANCE_SETUP_MAX = 60,
+  ALLOWANCE_PER_REP_DEFAULT = 4,
+  ALLOWANCE_PER_REP_MIN = 0,
+  ALLOWANCE_PER_REP_MAX = 15;
+
 const BODY_PARTS = ['Chest', 'Back', 'Shoulders', 'Legs', 'Biceps', 'Triceps', 'Abs', 'Other'];
 
 // Rest after each warm-up set. Reps and percentages repeat the app's own Training rules card.
 const WARMUP_FIRST = [
-  { seconds: 30, label: '10 reps @ 25%' },
-  { seconds: 60, label: '5 reps @ 50%' },
-  { seconds: 60, label: '3 reps @ 75%' },
+  { seconds: 30, reps: 10, label: '10 reps @ 25%' },
+  { seconds: 60, reps: 5, label: '5 reps @ 50%' },
+  { seconds: 60, reps: 3, label: '3 reps @ 75%' },
 ];
-const WARMUP_NEXT = [{ seconds: 60, label: '5 reps @ 50%' }];
+const WARMUP_NEXT = [{ seconds: 60, reps: 5, label: '5 reps @ 50%' }];
 
 const EX_PREFS_KEY = 'liftlog-native:exercise-prefs';
 const WARMUP_KEY = 'liftlog-native:warmups';
@@ -127,6 +134,59 @@ function setWarmup(e, i, done) {
   writeNative(WARMUP_KEY, day);
 }
 
+// ---- Set-time allowance formula (matches SetAllowance in Core/Sources/LiftLogCore/RestSession.swift) ----
+
+function allowanceConfig(source = typeof native !== 'undefined' ? native : null) {
+  const setup = Number(source?.allowanceSetup);
+  const perRep = Number(source?.allowancePerRep);
+  return {
+    setup:
+      Number.isFinite(setup) && setup >= ALLOWANCE_SETUP_MIN && setup <= ALLOWANCE_SETUP_MAX
+        ? setup
+        : ALLOWANCE_SETUP_DEFAULT,
+    perRep:
+      Number.isFinite(perRep) && perRep >= ALLOWANCE_PER_REP_MIN && perRep <= ALLOWANCE_PER_REP_MAX
+        ? perRep
+        : ALLOWANCE_PER_REP_DEFAULT,
+  };
+}
+
+function setAllowanceSeconds(reps, repsL = null, config = allowanceConfig()) {
+  const r = Math.max(0, Number(reps) || 0);
+  const rl = repsL != null ? Math.max(0, Number(repsL) || 0) : 0;
+  return config.setup + config.perRep * (r + rl);
+}
+
+function rowReps(e, row) {
+  if (!row) return 0;
+  const r = Math.max(0, Number(row.reps) || 0);
+  const rl = repsRL(e) ? Math.max(0, Number(row.repsL ?? row.reps) || 0) : 0;
+  return r + rl;
+}
+
+function rowAllowance(e, row, config = allowanceConfig()) {
+  if (!row) return 0;
+  return setAllowanceSeconds(row.reps, repsRL(e) ? (row.repsL ?? row.reps) : null, config);
+}
+
+function warmupStepReps(step) {
+  if (!step) return 0;
+  if (step.reps != null && Number.isFinite(Number(step.reps))) return Math.max(0, Number(step.reps));
+  const m = /^\s*(\d+)/.exec(step.label || '');
+  return m ? Number(m[1]) : 0;
+}
+
+function warmupTotalReps(e, step) {
+  const r = warmupStepReps(step);
+  return repsRL(e) ? r * 2 : r;
+}
+
+function warmupAllowance(e, step, config = allowanceConfig()) {
+  if (!step) return 0;
+  const r = warmupStepReps(step);
+  return setAllowanceSeconds(r, repsRL(e) ? r : null, config);
+}
+
 // ---- Timer display. The timer itself lives in Swift (Core/Sources/LiftLogCore/RestSession.swift). ----
 
 function clock(seconds) {
@@ -138,15 +198,27 @@ function clock(seconds) {
     : `${Math.floor(s / 60)}:${pad(s % 60)}`;
 }
 
-// timer: {endsAt, pausedAt, kind, label} with times in ms; banked in seconds.
+// timer: {endsAt, allowanceSeconds, pausedAt, kind, label} with times in ms (allowanceSeconds in s); banked in seconds.
 function restDisplay(timer, banked, now = Date.now()) {
-  const left = (timer.endsAt - (timer.pausedAt ?? now)) / 1000,
-    over = left <= 0,
+  const ref = timer.pausedAt ?? now,
+    allowance = Math.max(0, Number(timer.allowanceSeconds) || 0),
+    overtimeAt = timer.endsAt + allowance * 1000,
+    leftToTarget = (timer.endsAt - ref) / 1000,
+    leftInAllowance = (overtimeAt - ref) / 1000,
+    overSeconds = Math.max(0, (ref - overtimeAt) / 1000),
+    phase = leftToTarget > 0 ? 'resting' : allowance > 0 && leftInAllowance > 0 ? 'allowance' : 'overtime',
+    over = phase === 'overtime',
     counts = timer.kind === 'working';
   return {
+    phase,
     over,
     paused: timer.pausedAt != null,
-    text: over ? '+' + clock(-left) : clock(Math.ceil(left)),
-    total: clock(banked + (over && counts ? -left : 0)),
+    text:
+      phase === 'resting'
+        ? clock(Math.ceil(leftToTarget))
+        : phase === 'allowance'
+          ? clock(Math.ceil(leftInAllowance))
+          : '+' + clock(overSeconds),
+    total: clock(banked + (over && counts ? overSeconds : 0)),
   };
 }

@@ -2,23 +2,59 @@
 // The real timer rules are in Core/ and are tested there.
 (() => {
   let timer = null, banked = 0, undo = null, listener = () => {};
+  let allowanceSetup = 10, allowancePerRep = 4;
   let pending = [], handled = new Set();
-  const view = () => ({ timer: timer && { ...timer }, banked, haptics: true, pending: [...pending], watch: { paired: false } });
-  const over = () => (timer?.kind === 'working' ? Math.max(0, ((timer.pausedAt ?? Date.now()) - timer.endsAt) / 1000) : 0);
+  const view = () => ({
+    timer: timer && { ...timer },
+    banked,
+    haptics: true,
+    allowanceSetup,
+    allowancePerRep,
+    pending: [...pending],
+    watch: { paired: false },
+  });
+  const over = (allowanceOverride) => {
+    if (timer?.kind !== 'working') return 0;
+    const ref = timer.pausedAt ?? Date.now();
+    const allowance = Math.max(0, allowanceOverride ?? timer.allowanceSeconds ?? 0);
+    return Math.max(0, (ref - (timer.endsAt + allowance * 1000)) / 1000);
+  };
   const done = () => (listener(view()), view());
   const plugin = {
     calls: [],
     getState: async () => view(),
-    startRest: async ({ key, label, kind, seconds }) => {
+    startRest: async ({ key, label, kind, seconds, allowance = 0, allowanceReps, previousAllowance }) => {
       undo = { timer, banked, stoppedKey: null };
-      banked += over();
-      timer = { key, label, kind, endsAt: Date.now() + seconds * 1000 };
+      banked += over(previousAllowance);
+      timer = {
+        key,
+        label,
+        kind,
+        endsAt: Date.now() + seconds * 1000,
+        allowanceSeconds: kind === 'test' ? 0 : Math.max(0, Number(allowance) || 0),
+        allowanceReps: kind === 'test' || allowanceReps == null ? null : Math.max(0, Number(allowanceReps) || 0),
+      };
       return done();
     },
-    stopForFinalSet: async ({ key }) => {
+    stopForFinalSet: async ({ key, previousAllowance }) => {
       undo = { timer, banked, stoppedKey: key };
-      banked += over();
+      banked += over(previousAllowance);
       timer = null;
+      return done();
+    },
+    setAllowance: async ({ seconds, reps }) => {
+      if (timer && timer.kind !== 'test') {
+        timer.allowanceSeconds = Math.max(0, Number(seconds) || 0);
+        if (reps != null) timer.allowanceReps = Math.max(0, Number(reps) || 0);
+      }
+      return done();
+    },
+    setAllowanceConfig: async ({ setup, perRep }) => {
+      if (Number.isFinite(Number(setup))) allowanceSetup = Math.min(60, Math.max(0, Number(setup)));
+      if (Number.isFinite(Number(perRep))) allowancePerRep = Math.min(15, Math.max(0, Number(perRep)));
+      if (timer && timer.kind !== 'test' && timer.allowanceReps != null) {
+        timer.allowanceSeconds = allowanceSetup + allowancePerRep * timer.allowanceReps;
+      }
       return done();
     },
     undoRest: async ({ key }) => {

@@ -63,6 +63,7 @@ function workoutForWatch() {
       warmups: warmupPlan(e).map((s) => ({
         label: s.label,
         seconds: s.seconds,
+        reps: s.reps,
         done: s.done === true,
       })),
       sets: peekSets(e.id).map((r) => ({

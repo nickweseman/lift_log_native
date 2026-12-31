@@ -25,7 +25,9 @@ extension PhoneState {
         if parts.first == "picker" { return state }
         if name == "warmup" {
             state.workout.current = "a"
-            state.rest.start(key: "warmup:a:0", label: "Test row", kind: .warmup, seconds: 30, at: .now.addingTimeInterval(-8))
+            state.rest.start(key: "warmup:a:0", label: "Test row", kind: .warmup, seconds: 30,
+                             allowanceSeconds: SetAllowance.default.seconds(forReps: 10), allowanceReps: 10,
+                             at: .now.addingTimeInterval(-8))
             return state
         }
         let exercise = name == "sides" ? "b" : "a"
@@ -76,7 +78,8 @@ enum TestScript {
 struct ComplicationGallery: View {
     private let entries = [
         ComplicationEntry(date: .now, state: ComplicationState(rest: PhoneState.demo("rest:75").rest.current, exercise: "Test row")),
-        ComplicationEntry(date: .now, state: ComplicationState(rest: PhoneState.demo("rest:-42").rest.current, exercise: "Test row")),
+        ComplicationEntry(date: .now, state: ComplicationState(rest: PhoneState.demo("rest:-15").rest.current, exercise: "Test row")),
+        ComplicationEntry(date: .now, state: ComplicationState(rest: PhoneState.demo("rest:-85").rest.current, exercise: "Test row")),
         ComplicationEntry(date: .now, state: nil),
     ]
 

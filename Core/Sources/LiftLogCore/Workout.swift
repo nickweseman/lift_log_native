@@ -22,12 +22,21 @@ public struct Workout: Codable, Hashable, Sendable {
     public struct WarmupStep: Codable, Hashable, Sendable {
         public var label: String
         public var seconds: TimeInterval
+        public var reps: Int?
         public var done: Bool
 
-        public init(label: String, seconds: TimeInterval, done: Bool = false) {
+        public init(label: String, seconds: TimeInterval, reps: Int? = nil, done: Bool = false) {
             self.label = label
             self.seconds = seconds
+            self.reps = reps
             self.done = done
+        }
+
+        /// Rep count for this warm-up step (explicit `reps`, else leading integer parsed from `label`).
+        public var effectiveReps: Int {
+            if let reps { return max(0, reps) }
+            let digits = label.trimmingCharacters(in: .whitespaces).prefix { $0.isNumber }
+            return Int(digits) ?? 0
         }
     }
 
@@ -112,9 +121,9 @@ public struct Workout: Codable, Hashable, Sendable {
     public var currentExercise: Exercise? { exercise(current) }
 
     enum Change: Equatable {
-        case logged(key: String, label: String, seconds: TimeInterval)
-        case loggedFinal(key: String)
-        case warmedUp(key: String, label: String, seconds: TimeInterval)
+        case logged(key: String, label: String, seconds: TimeInterval, loggedReps: Int, loggedRepsL: Int?)
+        case loggedFinal(key: String, loggedReps: Int, loggedRepsL: Int?)
+        case warmedUp(key: String, label: String, seconds: TimeInterval, reps: Int, repsL: Int?)
         case undone(key: String)
         case picked
     }
@@ -125,7 +134,7 @@ public struct Workout: Codable, Hashable, Sendable {
         guard let part = exercises[index].bodyPart, !part.isEmpty else { return }
         for j in exercises.indices where j != index && exercises[j].bodyPart == part {
             if exercises[j].warmups.count > 1 && exercises[j].completedWarmups == 0 && exercises[j].loggedCount == 0 {
-                exercises[j].warmups = [WarmupStep(label: "5 reps @ 50%", seconds: 60, done: false)]
+                exercises[j].warmups = [WarmupStep(label: "5 reps @ 50%", seconds: 60, reps: 5, done: false)]
             }
         }
     }
@@ -145,7 +154,10 @@ public struct Workout: Codable, Hashable, Sendable {
             claimBodyPart(e)
             current = event.exercise
             let step = exercises[e].warmups[index]
-            return .warmedUp(key: Self.warmupKey(event.exercise, index), label: exercises[e].name, seconds: step.seconds)
+            let reps = step.effectiveReps
+            let repsL = exercises[e].sets.first?.repsL != nil ? reps : nil
+            return .warmedUp(key: Self.warmupKey(event.exercise, index), label: exercises[e].name,
+                             seconds: step.seconds, reps: reps, repsL: repsL)
         case .undoWarmup:
             guard let index = event.set, exercises[e].warmups.indices.contains(index),
                   exercises[e].warmups[index].done else { return nil }
@@ -159,14 +171,17 @@ public struct Workout: Codable, Hashable, Sendable {
             exercises[e].sets[index].reps = event.reps ?? exercises[e].sets[index].reps
             if exercises[e].sets[index].repsL != nil, let left = event.repsL { exercises[e].sets[index].repsL = left }
             exercises[e].sets[index].logged = true
+            let loggedReps = exercises[e].sets[index].reps
+            let loggedRepsL = exercises[e].sets[index].repsL
             logged.append(LoggedSet(exercise: event.exercise, set: index, event: event.id))
             claimBodyPart(e)
             current = event.exercise
             let key = Self.restKey(event.exercise, index)
             if exercises[e].sets.contains(where: { !$0.logged }) {
-                return .logged(key: key, label: exercises[e].name, seconds: exercises[e].restSeconds)
+                return .logged(key: key, label: exercises[e].name, seconds: exercises[e].restSeconds,
+                               loggedReps: loggedReps, loggedRepsL: loggedRepsL)
             }
-            return .loggedFinal(key: key)
+            return .loggedFinal(key: key, loggedReps: loggedReps, loggedRepsL: loggedRepsL)
         case .undo:
             let target = event.undoes.flatMap { id in logged.last { $0.event == id } }
             guard let index = target?.set ?? event.set, exercises[e].sets.indices.contains(index),
@@ -188,14 +203,32 @@ public struct PhoneState: Codable, Hashable, Sendable {
     /// Watch events already included, newest first. The Watch drops these from its outbox.
     public var handled: [UUID]
     public var haptics: Bool
+    /// Set-time allowance formula constants synced from phone Settings.
+    public var allowance: SetAllowance
     /// Messages can overtake each other; the Watch ignores one older than what it has.
     public var sentAt = Date.distantPast
 
-    public init(workout: Workout = Workout(), rest: RestSession = RestSession(), handled: [UUID] = [], haptics: Bool = true) {
+    public init(workout: Workout = Workout(), rest: RestSession = RestSession(), handled: [UUID] = [],
+                haptics: Bool = true, allowance: SetAllowance = .default) {
         self.workout = workout
         self.rest = rest
         self.handled = handled
         self.haptics = haptics
+        self.allowance = allowance
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case workout, rest, handled, haptics, allowance, sentAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        workout = try c.decode(Workout.self, forKey: .workout)
+        rest = try c.decode(RestSession.self, forKey: .rest)
+        handled = try c.decode([UUID].self, forKey: .handled)
+        haptics = try c.decode(Bool.self, forKey: .haptics)
+        allowance = try c.decodeIfPresent(SetAllowance.self, forKey: .allowance) ?? .default
+        sentAt = try c.decodeIfPresent(Date.self, forKey: .sentAt) ?? .distantPast
     }
 
     /// Used on both sides: on the phone when an event arrives, on the Watch to show it at once.
@@ -203,25 +236,35 @@ public struct PhoneState: Codable, Hashable, Sendable {
         guard !handled.contains(event.id) else { return }
         handled.insert(event.id, at: 0)
         switch workout.apply(event) {
-        case let .logged(key, label, seconds):
+        case let .logged(key, label, seconds, loggedReps, loggedRepsL):
             // Counted from the tap, not from delivery. A late one never replaces a newer rest.
             if let running = rest.current, running.startedAt > event.at {
                 rest.recordSessionStart(at: event.at)
                 return
             }
-            rest.start(key: key, label: label, kind: .working, seconds: seconds, at: event.at)
-        case let .loggedFinal(key):
+            let totalReps = SetAllowance.totalReps(reps: loggedReps, repsL: loggedRepsL)
+            let loggedAllowance = allowance.seconds(forReps: loggedReps, repsL: loggedRepsL)
+            // Previous set's reps are the default proxy for the displayed allowance; recorded overtime
+            // also banks with the actual logged reps at the checkmark.
+            rest.start(key: key, label: label, kind: .working, seconds: seconds,
+                       allowanceSeconds: loggedAllowance, allowanceReps: totalReps,
+                       previousAllowance: loggedAllowance, at: event.at)
+        case let .loggedFinal(key, loggedReps, loggedRepsL):
             if let running = rest.current, running.startedAt > event.at {
                 rest.recordSessionStart(at: event.at)
                 return
             }
-            rest.stopForFinalSet(key: key, at: event.at)
-        case let .warmedUp(key, label, seconds):
+            let prevAllowance = allowance.seconds(forReps: loggedReps, repsL: loggedRepsL)
+            rest.stopForFinalSet(key: key, previousAllowance: prevAllowance, at: event.at)
+        case let .warmedUp(key, label, seconds, reps, repsL):
             if let running = rest.current, running.startedAt > event.at {
                 rest.recordSessionStart(at: event.at)
                 return
             }
-            rest.start(key: key, label: label, kind: .warmup, seconds: seconds, at: event.at)
+            let totalReps = SetAllowance.totalReps(reps: reps, repsL: repsL)
+            let warmupAllowance = allowance.seconds(forReps: reps, repsL: repsL)
+            rest.start(key: key, label: label, kind: .warmup, seconds: seconds,
+                       allowanceSeconds: warmupAllowance, allowanceReps: totalReps, at: event.at)
         case let .undone(key): rest.undoStart(key: key)
         case .picked, nil: break
         }

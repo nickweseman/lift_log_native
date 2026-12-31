@@ -34,6 +34,12 @@ public struct QuickLog: Codable, Sendable {
         return next
     }
 
+    /// True when the user has explicitly edited the current upcoming set's reps via QuickLog (`−`/`+`).
+    public func hasEdit(in workout: Workout) -> Bool {
+        guard let edited, let current = next(in: workout) else { return false }
+        return edited.isSameSet(as: current)
+    }
+
     /// Exercises counted per side change both sides together.
     public mutating func adjust(by change: Int, in workout: Workout) {
         guard var next = next(in: workout) else { return }
