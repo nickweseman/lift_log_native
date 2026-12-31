@@ -515,15 +515,15 @@ final class IntentTests: XCTestCase {
         XCTAssertFalse(rest.hasOpenSession)
         XCTAssertNil(LiveActivityDriver.makeContent(for: rest.session, next: rest.next, exerciseName: rest.currentExerciseName))
 
-        // Workout finished externally in the PWA (cloud pull clears sets, category, and current without finishSession)
-        // must also close the local open session.
+        // Workout finished externally in the PWA on the same day (cloud pull clears sets and category
+        // without finishSession, while localStorage still retains current="t1") must also close the session.
         rest.setWorkout(Workout(category: "Back", current: "t1", exercises: [
             .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: loggedRows),
         ]), applied: [])
         rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 150, at: .now) }
         await RestCommands.settle()
         XCTAssertTrue(rest.hasOpenSession)
-        rest.setWorkout(Workout(category: nil, current: nil, exercises: [
+        rest.setWorkout(Workout(category: nil, current: "t1", exercises: [
             .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: rows),
         ]), applied: [])
         await RestCommands.settle()

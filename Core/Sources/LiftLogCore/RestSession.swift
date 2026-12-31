@@ -363,7 +363,8 @@ public struct RestSession: Codable, Hashable, Sendable {
     /// Reconciles local session state against a workout snapshot from the web page / cloud pull:
     /// - Drops any abandoned rest or idle session past its expiry window.
     /// - Ends the local session when the workout was finished externally (e.g. in the PWA, which
-    ///   clears logged sets, category, and current exercise without calling `finishSession`).
+    ///   clears logged sets and `category` on cloud pull without calling `finishSession`; note that
+    ///   on a same-day PWA finish, `todayRecord().current` in localStorage may still be non-nil).
     /// - Also ends an idle session (`current == nil`) if all logged working sets and warm-ups were
     ///   unchecked after stopping the timer, so no unclosable Live Activity can remain.
     public mutating func reconcileWorkout(previous: Workout, current nextWorkout: Workout, at now: Date) {
@@ -371,7 +372,9 @@ public struct RestSession: Codable, Hashable, Sendable {
         guard hasOpenSession else { return }
         let clearedWorkingSets = previous.hasLoggedSets && !nextWorkout.hasLoggedSets
         let clearedWarmups = previous.hasCompletedWarmups && !nextWorkout.hasCompletedWarmups
-        let finishedExternally = clearedWorkingSets && nextWorkout.category == nil && nextWorkout.current == nil
+        let finishedExternally = clearedWorkingSets
+            && nextWorkout.category == nil
+            && (previous.category != nil || nextWorkout.current == nil)
         let nothingLeft = (clearedWorkingSets || clearedWarmups)
             && !nextWorkout.hasLoggedSets
             && !nextWorkout.hasCompletedWarmups

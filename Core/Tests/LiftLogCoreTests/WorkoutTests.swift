@@ -505,8 +505,9 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     let doneWarmups = [Workout.WarmupStep(label: "10 reps @ 25%", seconds: 30, done: true)]
     let undoneWarmups = [Workout.WarmupStep(label: "10 reps @ 25%", seconds: 30, done: false)]
 
-    // 1. Workout finished in the PWA (never calls native finishSession): cloud pull resets
-    //    category=nil, current=nil, and logged sets=empty (even if same-day warm-ups stay marked done).
+    // 1. Workout finished in the PWA on the SAME DAY (never calls native finishSession): cloud pull
+    //    clears logged sets and resets category=nil, while localStorage still retains current="a"
+    //    and same-day warm-ups remain marked done.
     var active = PhoneState(workout: Workout(category: "Back", current: "a", exercises: [
         .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, warmups: doneWarmups),
     ]))
@@ -515,15 +516,19 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(active.rest.hasOpenSession)
     #expect(active.rest.current != nil)
 
-    let afterPwaFinish = Workout(category: nil, current: nil, exercises: [
+    let afterSameDayPwaFinish = Workout(category: nil, current: "a", exercises: [
         .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, warmups: doneWarmups),
     ])
-    active.rest.reconcileWorkout(previous: active.workout, current: afterPwaFinish, at: at(300))
+    active.rest.reconcileWorkout(previous: active.workout, current: afterSameDayPwaFinish, at: at(300))
     #expect(!active.rest.hasOpenSession)
     #expect(active.rest.current == nil)
     #expect(active.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
 
-    // 2. Workout finished in the PWA during a no-timer gap (after final working set) also closes.
+    // 2. Workout finished in the PWA on a new day (category=nil, current=nil) during a no-timer gap
+    //    (after final working set) also closes.
+    let afterPwaFinish = Workout(category: nil, current: nil, exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, warmups: doneWarmups),
+    ])
     var betweenSets = PhoneState(workout: Workout(category: "Back", current: "a", exercises: [
         .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: [rows[0]]),
     ]))
