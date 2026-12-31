@@ -18,29 +18,36 @@ struct RestFace {
     static let allowanceColor = Color(red: 1.0, green: 0.78, blue: 0.24)
     static let overtimeColor = Color(red: 1.0, green: 0.35, blue: 0.37)
 
-    let timer: RestTimer
+    let timer: RestTimer?
     let banked: TimeInterval
     let next: NextSet?
+    let exerciseName: String?
     let phase: RestPhase
 
     init(_ state: RestActivityAttributes.ContentState, isStale: Bool) {
         timer = state.timer
         banked = state.banked
         next = state.next
-        let computed = timer.phase(at: .now)
-        if timer.pausedAt != nil {
-            phase = max(state.phase, computed)
-        } else if isStale {
-            let minStale: RestPhase = (state.phase == .resting && timer.allowanceSeconds > 0) ? .allowance : .overtime
-            phase = max(computed, minStale)
+        exerciseName = state.exerciseName
+        if let timer = state.timer {
+            let computed = timer.phase(at: .now)
+            if timer.pausedAt != nil {
+                phase = max(state.phase, computed)
+            } else if isStale {
+                let minStale: RestPhase = (state.phase == .resting && timer.allowanceSeconds > 0) ? .allowance : .overtime
+                phase = max(computed, minStale)
+            } else {
+                phase = max(state.phase, computed)
+            }
         } else {
-            phase = max(state.phase, computed)
+            phase = .resting
         }
     }
 
+    var hasTimer: Bool { timer != nil }
     var isOver: Bool { phase == .overtime }
     var isAllowance: Bool { phase == .allowance }
-    var isPaused: Bool { timer.pausedAt != nil }
+    var isPaused: Bool { timer?.pausedAt != nil }
 
     var color: Color {
         switch phase {
@@ -58,20 +65,34 @@ struct RestFace {
         }
     }
 
+    /// Current exercise name for Dynamic Island, Lock Screen, and Watch Smart Stack.
+    /// Follows exercise switches immediately without modifying `timer.startedAt`, `timer.endsAt`, or `timer.overtimeStartsAt`.
+    var displayName: String {
+        if timer?.kind == .test, let label = timer?.label, !label.isEmpty { return label }
+        if let name = exerciseName, !name.isEmpty { return name }
+        if let name = next?.name, !name.isEmpty { return name }
+        if let label = timer?.label, !label.isEmpty { return label }
+        return "Lift Log"
+    }
+
     /// iPhone Lock Screen and Dynamic Island timer text (exact `m:ss` / `+m:ss`).
     var time: some View {
         Group {
-            if let pausedAt = timer.pausedAt {
-                Text(pausedClockText(at: pausedAt))
-            } else {
-                switch phase {
-                case .resting:
-                    Text(timer.endsAt, style: .timer)
-                case .allowance:
-                    Text(timer.overtimeStartsAt, style: .timer)
-                case .overtime:
-                    Text("+\(timer.overtimeStartsAt, style: .timer)")
+            if let timer {
+                if let pausedAt = timer.pausedAt {
+                    Text(pausedClockText(for: timer, at: pausedAt))
+                } else {
+                    switch phase {
+                    case .resting:
+                        Text(timer.endsAt, style: .timer)
+                    case .allowance:
+                        Text(timer.overtimeStartsAt, style: .timer)
+                    case .overtime:
+                        Text("+\(timer.overtimeStartsAt, style: .timer)")
+                    }
                 }
+            } else {
+                Text("Ready")
             }
         }
         .monospacedDigit()
@@ -84,21 +105,25 @@ struct RestFace {
     /// red `Overtime +m:ss` count-up so a suspended Lock Screen never counts up in amber without `+`.
     var lockScreenTime: some View {
         Group {
-            if phase == .allowance, timer.pausedAt == nil {
-                VStack(alignment: .trailing, spacing: 0) {
-                    Text(timerInterval: timer.watchTimerInterval(for: .allowance), pauseTime: nil, countsDown: true, showsHours: false)
-                        .font(.system(size: 34, weight: .bold))
-                        .foregroundStyle(Self.allowanceColor)
-                    Text("Overtime +\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
-                        .font(.system(size: 12, weight: .semibold))
-                        .minimumScaleFactor(0.75)
-                        .foregroundStyle(Self.overtimeColor)
+            if let timer {
+                if phase == .allowance, timer.pausedAt == nil {
+                    VStack(alignment: .trailing, spacing: 0) {
+                        Text(timerInterval: timer.watchTimerInterval(for: .allowance), pauseTime: nil, countsDown: true, showsHours: false)
+                            .font(.system(size: 34, weight: .bold))
+                            .foregroundStyle(Self.allowanceColor)
+                        Text("Overtime +\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
+                            .font(.system(size: 12, weight: .semibold))
+                            .minimumScaleFactor(0.75)
+                            .foregroundStyle(Self.overtimeColor)
+                    }
+                    .monospacedDigit()
+                    .multilineTextAlignment(.trailing)
+                    .lineLimit(1)
+                } else {
+                    time.font(.system(size: 40, weight: .bold)).minimumScaleFactor(0.7)
                 }
-                .monospacedDigit()
-                .multilineTextAlignment(.trailing)
-                .lineLimit(1)
             } else {
-                time.font(.system(size: 40, weight: .bold))
+                Text("Ready").font(.title3.weight(.semibold)).foregroundStyle(color).lineLimit(1)
             }
         }
     }
@@ -110,53 +135,60 @@ struct RestFace {
     /// overtime continue ticking across phase boundaries even while the phone app is suspended.
     var watchTime: some View {
         Group {
-            if let pausedAt = timer.pausedAt {
-                Text(pausedClockText(at: pausedAt))
-                    .font(.system(size: 28, weight: .bold))
-                    .minimumScaleFactor(0.55)
-                    .foregroundStyle(color)
-                    .frame(maxWidth: 82, alignment: .trailing)
-            } else if phase == .overtime {
-                Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
-                    .font(.system(size: 28, weight: .bold))
-                    .minimumScaleFactor(0.55)
-                    .foregroundStyle(Self.overtimeColor)
-                    .frame(maxWidth: 82, alignment: .trailing)
-            } else if phase == .allowance {
-                VStack(alignment: .trailing, spacing: -2.5) {
-                    Text(timerInterval: timer.watchTimerInterval(for: .allowance), pauseTime: nil, countsDown: true, showsHours: false)
-                        .font(.system(size: 17, weight: .bold))
-                        .minimumScaleFactor(0.6)
-                        .foregroundStyle(Self.allowanceColor)
+            if let timer {
+                if let pausedAt = timer.pausedAt {
+                    Text(pausedClockText(for: timer, at: pausedAt))
+                        .font(.system(size: 28, weight: .bold))
+                        .minimumScaleFactor(0.55)
+                        .foregroundStyle(color)
+                        .frame(maxWidth: 82, alignment: .trailing)
+                } else if phase == .overtime {
                     Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
-                        .font(.system(size: 10, weight: .semibold))
-                        .minimumScaleFactor(0.7)
-                        .foregroundStyle(Self.overtimeColor.opacity(0.9))
-                }
-                .frame(maxWidth: 68, alignment: .trailing)
-            } else {
-                VStack(alignment: .trailing, spacing: -2.5) {
-                    Text(timerInterval: timer.watchTimerInterval(for: .resting), pauseTime: nil, countsDown: true, showsHours: false)
-                        .font(.system(size: 17, weight: .bold))
-                        .minimumScaleFactor(0.6)
-                        .foregroundStyle(Self.restColor)
-                    if timer.allowanceSeconds > 0 {
-                        HStack(spacing: 4) {
-                            Text(timerInterval: timer.watchTimerInterval(for: .allowance), pauseTime: nil, countsDown: true, showsHours: false)
-                                .foregroundStyle(Self.allowanceColor)
-                            Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
-                                .foregroundStyle(Self.overtimeColor.opacity(0.9))
-                        }
-                        .font(.system(size: 10, weight: .semibold))
-                        .minimumScaleFactor(0.65)
-                    } else {
+                        .font(.system(size: 28, weight: .bold))
+                        .minimumScaleFactor(0.55)
+                        .foregroundStyle(Self.overtimeColor)
+                        .frame(maxWidth: 82, alignment: .trailing)
+                } else if phase == .allowance {
+                    VStack(alignment: .trailing, spacing: -2.5) {
+                        Text(timerInterval: timer.watchTimerInterval(for: .allowance), pauseTime: nil, countsDown: true, showsHours: false)
+                            .font(.system(size: 17, weight: .bold))
+                            .minimumScaleFactor(0.6)
+                            .foregroundStyle(Self.allowanceColor)
                         Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
                             .font(.system(size: 10, weight: .semibold))
                             .minimumScaleFactor(0.7)
                             .foregroundStyle(Self.overtimeColor.opacity(0.9))
                     }
+                    .frame(maxWidth: 68, alignment: .trailing)
+                } else {
+                    VStack(alignment: .trailing, spacing: -2.5) {
+                        Text(timerInterval: timer.watchTimerInterval(for: .resting), pauseTime: nil, countsDown: true, showsHours: false)
+                            .font(.system(size: 17, weight: .bold))
+                            .minimumScaleFactor(0.6)
+                            .foregroundStyle(Self.restColor)
+                        if timer.allowanceSeconds > 0 {
+                            HStack(spacing: 4) {
+                                Text(timerInterval: timer.watchTimerInterval(for: .allowance), pauseTime: nil, countsDown: true, showsHours: false)
+                                    .foregroundStyle(Self.allowanceColor)
+                                Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
+                                    .foregroundStyle(Self.overtimeColor.opacity(0.9))
+                            }
+                            .font(.system(size: 10, weight: .semibold))
+                            .minimumScaleFactor(0.65)
+                        } else {
+                            Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
+                                .font(.system(size: 10, weight: .semibold))
+                                .minimumScaleFactor(0.7)
+                                .foregroundStyle(Self.overtimeColor.opacity(0.9))
+                        }
+                    }
+                    .frame(maxWidth: 74, alignment: .trailing)
                 }
-                .frame(maxWidth: 74, alignment: .trailing)
+            } else {
+                Text("Ready")
+                    .font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(Self.restColor)
+                    .frame(maxWidth: 68, alignment: .trailing)
             }
         }
         .monospacedDigit()
@@ -164,7 +196,7 @@ struct RestFace {
         .lineLimit(1)
     }
 
-    private func pausedClockText(at pausedAt: Date) -> String {
+    private func pausedClockText(for timer: RestTimer, at pausedAt: Date) -> String {
         switch phase {
         case .resting: clockText(timer.remaining(at: pausedAt).rounded(.up))
         case .allowance: clockText(timer.allowanceRemaining(at: pausedAt).rounded(.up))
@@ -173,6 +205,7 @@ struct RestFace {
     }
 
     var status: String {
+        guard let timer else { return "Session active" }
         if isPaused { return "Paused" }
         switch phase {
         case .resting: return timer.kind == .warmup ? "Warm-up rest" : "Rest"
@@ -181,14 +214,19 @@ struct RestFace {
         }
     }
 
+    private var pausedWorkingOvertime: TimeInterval {
+        guard let timer, timer.kind == .working, let pausedAt = timer.pausedAt else { return 0 }
+        return timer.overtime(at: pausedAt)
+    }
+
     /// Session overtime, small. Counts up only once past target + allowance for working sets.
     var total: some View {
         HStack(spacing: 4) {
             Text("Session overtime")
-            if phase == .overtime, timer.kind == .working, !isPaused {
+            if let timer, phase == .overtime, timer.kind == .working, !isPaused {
                 Text(timer.overtimeStartsAt.addingTimeInterval(-banked), style: .timer).frame(maxWidth: 60, alignment: .leading)
             } else {
-                Text(clockText(banked + (timer.kind == .working ? timer.pausedAt.map(timer.overtime) ?? 0 : 0)))
+                Text(clockText(banked + pausedWorkingOvertime))
             }
         }
         .font(.caption)
@@ -205,7 +243,7 @@ struct LockScreenRest: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(alignment: .center) {
                 VStack(alignment: .leading, spacing: 1) {
-                    Text(rest.timer.label).font(.headline).lineLimit(1)
+                    Text(rest.displayName).font(.headline).lineLimit(1).truncationMode(.tail)
                     Text(rest.status).font(.caption).foregroundStyle(rest.color)
                     rest.total
                 }
@@ -225,26 +263,30 @@ struct RestControls: View {
     let rest: RestFace
 
     var body: some View {
-        HStack(spacing: 6) {
-            if let next = rest.next {
-                Button(intent: AdjustRepsIntent(-1)) { Image(systemName: "minus") }.accessibilityLabel("Fewer reps")
-                Button(intent: AdjustRepsIntent(1)) { Image(systemName: "plus") }.accessibilityLabel("More reps")
-                Button(intent: LogSetIntent(next)) {
-                    Text("Log \(next.repsText)").frame(maxWidth: .infinity)
+        if rest.next != nil || rest.hasTimer {
+            HStack(spacing: 6) {
+                if let next = rest.next {
+                    Button(intent: AdjustRepsIntent(-1)) { Image(systemName: "minus") }.accessibilityLabel("Fewer reps")
+                    Button(intent: AdjustRepsIntent(1)) { Image(systemName: "plus") }.accessibilityLabel("More reps")
+                    Button(intent: LogSetIntent(next)) {
+                        Text("Log \(next.repsText)").frame(maxWidth: .infinity)
+                    }
+                    .tint(.green)
+                    .accessibilityLabel("Log set, \(next.repsText) reps")
+                } else {
+                    Spacer()
                 }
-                .tint(.green)
-                .accessibilityLabel("Log set, \(next.repsText) reps")
-            } else {
-                Spacer()
+                if rest.hasTimer {
+                    Button(intent: TogglePauseIntent()) { Image(systemName: rest.isPaused ? "play.fill" : "pause.fill") }
+                        .accessibilityLabel(rest.isPaused ? "Resume" : "Pause")
+                    Button(intent: ExtendRestIntent()) { Text("+30s") }
+                }
             }
-            Button(intent: TogglePauseIntent()) { Image(systemName: rest.isPaused ? "play.fill" : "pause.fill") }
-                .accessibilityLabel(rest.isPaused ? "Resume" : "Pause")
-            Button(intent: ExtendRestIntent()) { Text("+30s") }
+            .font(.footnote.weight(.semibold))
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .tint(.white)
         }
-        .font(.footnote.weight(.semibold))
-        .lineLimit(1)
-        .minimumScaleFactor(0.7)
-        .tint(.white)
     }
 }
 
@@ -259,24 +301,37 @@ struct SmartStackRest: View {
     var body: some View {
         VStack(spacing: 3) {
             HStack(spacing: 4) {
-                Text(rest.timer.label).font(.system(size: 13, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.8)
+                Text(rest.displayName)
+                    .font(.system(size: 13, weight: .semibold))
+                    .lineLimit(2)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
                 rest.watchTime
             }
             .frame(maxHeight: .infinity)
-            HStack(spacing: 4) {
-                if let next = rest.next {
-                    button(AdjustRepsIntent(-1), "Fewer reps", width: 28) { Image(systemName: "minus") }
-                    button(LogSetIntent(next), "Log set, \(next.repsText) reps", fill: .green, text: .black) {
-                        HStack(spacing: 2) { Image(systemName: "checkmark"); Text(next.repsText) }
+            if rest.next != nil || rest.hasTimer {
+                HStack(spacing: 4) {
+                    if let next = rest.next {
+                        button(AdjustRepsIntent(-1), "Fewer reps", width: 28) { Image(systemName: "minus") }
+                        button(LogSetIntent(next), "Log set, \(next.repsText) reps", fill: .green, text: .black) {
+                            HStack(spacing: 2) { Image(systemName: "checkmark"); Text(next.repsText) }
+                        }
+                        button(AdjustRepsIntent(1), "More reps", width: 28) { Image(systemName: "plus") }
                     }
-                    button(AdjustRepsIntent(1), "More reps", width: 28) { Image(systemName: "plus") }
+                    if rest.hasTimer {
+                        if rest.phase != .resting, !rest.isPaused {
+                            button(ExtendRestIntent(), "Add 30 seconds", width: side) { Text("+30") }
+                        } else {
+                            button(TogglePauseIntent(), rest.isPaused ? "Resume" : "Pause", width: side) { Image(systemName: rest.isPaused ? "play.fill" : "pause.fill") }
+                        }
+                    }
                 }
-                if rest.phase != .resting, !rest.isPaused {
-                    button(ExtendRestIntent(), "Add 30 seconds", width: side) { Text("+30") }
-                } else {
-                    button(TogglePauseIntent(), rest.isPaused ? "Resume" : "Pause", width: side) { Image(systemName: rest.isPaused ? "play.fill" : "pause.fill") }
-                }
+            } else {
+                Text("Open an exercise")
+                    .font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
         .foregroundStyle(.white)

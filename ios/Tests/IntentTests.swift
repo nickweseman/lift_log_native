@@ -27,7 +27,7 @@ final class IntentTests: XCTestCase {
         let deadline = ContinuousClock.now + timeout
         while true {
             let active = Activity<RestActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
-            if let matched = active.first(where: { $0.content.state.timer.label == label }) { return matched }
+            if let matched = active.first(where: { $0.content.state.timer?.label == label }) { return matched }
             if ContinuousClock.now >= deadline { return active.first }
             try? await Task.sleep(for: .milliseconds(50))
         }
@@ -192,7 +192,7 @@ final class IntentTests: XCTestCase {
         if ActivityAuthorizationInfo().areActivitiesEnabled {
             let live = await waitForLiveActivity(label: "Timer test")
             XCTAssertNotNil(live, "Expected active Live Activity for 10s timer test")
-            XCTAssertEqual(live?.content.state.timer.label, "Timer test")
+            XCTAssertEqual(live?.content.state.timer?.label, "Timer test")
         }
 
         rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 150, at: .now) }
@@ -205,7 +205,7 @@ final class IntentTests: XCTestCase {
         if ActivityAuthorizationInfo().areActivitiesEnabled {
             let live = await waitForLiveActivity(label: "Test row")
             XCTAssertNotNil(live, "Expected active Live Activity for working set")
-            XCTAssertEqual(live?.content.state.timer.label, "Test row")
+            XCTAssertEqual(live?.content.state.timer?.label, "Test row")
         }
     }
 
@@ -282,7 +282,7 @@ final class IntentTests: XCTestCase {
             let deadline = ContinuousClock.now + .seconds(6)
             var flipped = false
             while ContinuousClock.now < deadline {
-                if let current = Activity<RestActivityAttributes>.activities.first(where: { $0.content.state.timer.label == "Zero flip" }),
+                if let current = Activity<RestActivityAttributes>.activities.first(where: { $0.content.state.timer?.label == "Zero flip" }),
                    current.content.state.isOvertime {
                     flipped = true
                     break
@@ -369,6 +369,241 @@ final class IntentTests: XCTestCase {
         }
     }
 
+    func testLiveActivityRelevanceScoreAcrossStates() async throws {
+        let nextRow = NextSet(exercise: "t1", name: "Test row", set: 1, weight: "135 lb", reps: 8)
+        let nextDips = NextSet(exercise: "t2", name: "Chest Dips", set: 0, weight: "", reps: 10)
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+
+        // Closed session with no active timer produces no Live Activity content (even if an exercise is open).
+        let idle = RestSession()
+        XCTAssertNil(LiveActivityDriver.makeContent(for: idle, next: nextDips, exerciseName: "Chest Dips", at: t0))
+
+        // Looking at an exercise on RestController with nothing logged must NOT open a session or create content.
+        let rows = [8, 7, 6].map { Workout.SetRow(weight: "135 lb", reps: $0) }
+        rest.setWorkout(Workout(category: "Back", current: "t1", exercises: [
+            .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: rows),
+            .init(id: "t2", name: "Chest Dips", groups: ["Chest & Abs"], restSeconds: 150, sets: rows),
+        ]), applied: [])
+        await RestCommands.settle()
+        XCTAssertFalse(rest.hasOpenSession)
+        XCTAssertNil(LiveActivityDriver.makeContent(for: rest.session, next: rest.next, exerciseName: rest.currentExerciseName, at: t0))
+
+        // Active countdown (90s rest + 38s allowance -> endsAt = t0+90, overtimeStartsAt = t0+128)
+        // sets maximum relevanceScore (100), phase = .resting, and staleDate == endsAt.
+        var session = RestSession()
+        session.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 90, allowanceSeconds: 38, allowanceReps: 7, at: t0)
+        let countdown = try XCTUnwrap(LiveActivityDriver.makeContent(
+            for: session, next: nextRow, exerciseName: "Test row", at: t0.addingTimeInterval(10)
+        ))
+        XCTAssertEqual(countdown.relevanceScore, RestSession.ActivityRelevance.activeSession)
+        XCTAssertEqual(countdown.state.phase, .resting)
+        XCTAssertFalse(countdown.state.isOvertime)
+        XCTAssertEqual(countdown.staleDate, t0.addingTimeInterval(90))
+        XCTAssertEqual(RestFace(countdown.state, isStale: false).displayName, "Test row")
+
+        // Switching the current exercise updates displayName to the new exercise WITHOUT touching
+        // startedAt, endsAt, or overtimeStartsAt.
+        let switched = try XCTUnwrap(LiveActivityDriver.makeContent(
+            for: session, next: nextDips, exerciseName: "Chest Dips", at: t0.addingTimeInterval(25)
+        ))
+        XCTAssertEqual(switched.relevanceScore, RestSession.ActivityRelevance.activeSession)
+        XCTAssertEqual(switched.state.timer?.startedAt, t0)
+        XCTAssertEqual(switched.state.timer?.endsAt, t0.addingTimeInterval(90))
+        XCTAssertEqual(switched.state.timer?.overtimeStartsAt, t0.addingTimeInterval(128))
+        XCTAssertEqual(RestFace(switched.state, isStale: false).displayName, "Chest Dips")
+
+        // Set-time allowance phase (t0+105, between endsAt=90 and overtimeStartsAt=128) holds max
+        // relevanceScore (100), phase = .allowance, and staleDate == overtimeStartsAt.
+        let allowance = try XCTUnwrap(LiveActivityDriver.makeContent(
+            for: session, next: nextDips, exerciseName: "Chest Dips", at: t0.addingTimeInterval(105)
+        ))
+        XCTAssertEqual(allowance.relevanceScore, RestSession.ActivityRelevance.activeSession)
+        XCTAssertEqual(allowance.state.phase, .allowance)
+        XCTAssertFalse(allowance.state.isOvertime)
+        XCTAssertEqual(allowance.staleDate, t0.addingTimeInterval(128))
+        // Verify 3-phase RestFace presentation anchored to Date.now so assertions never depend on wall-clock date.
+        let liveTimer = RestTimer(key: "k", label: "Test row", kind: .working, startedAt: .now,
+                                  endsAt: .now.addingTimeInterval(90), allowanceSeconds: 38, allowanceReps: 7)
+        let allowanceFace = RestFace(.init(timer: liveTimer, banked: 0, next: nextDips, phase: .allowance, exerciseName: "Chest Dips"), isStale: false)
+        XCTAssertEqual(allowanceFace.displayName, "Chest Dips")
+        XCTAssertEqual(allowanceFace.phase, .allowance)
+        XCTAssertEqual(allowanceFace.status, "Set time")
+        XCTAssertEqual(allowanceFace.color, RestFace.allowanceColor)
+
+        // Paused during allowance still holds maximum relevanceScore (100), keeps .allowance, and clears staleDate.
+        session.togglePause(at: t0.addingTimeInterval(105))
+        let paused = try XCTUnwrap(LiveActivityDriver.makeContent(
+            for: session, next: nextRow, exerciseName: "Test row", at: t0.addingTimeInterval(105)
+        ))
+        XCTAssertEqual(paused.relevanceScore, RestSession.ActivityRelevance.activeSession)
+        XCTAssertEqual(paused.state.phase, .allowance)
+        XCTAssertNil(paused.staleDate)
+
+        // Resumed and past target + allowance (overtime) stays at maximum relevanceScore (100) with phase = .overtime.
+        session.togglePause(at: t0.addingTimeInterval(125)) // shifts endsAt to 110, overtimeStartsAt to 148
+        let overtime = try XCTUnwrap(LiveActivityDriver.makeContent(
+            for: session, next: nextRow, exerciseName: "Test row", at: t0.addingTimeInterval(170)
+        ))
+        XCTAssertEqual(overtime.relevanceScore, RestSession.ActivityRelevance.activeSession)
+        XCTAssertEqual(overtime.state.phase, .overtime)
+        XCTAssertTrue(overtime.state.isOvertime)
+        XCTAssertNil(overtime.staleDate)
+
+        // No-timer gap in a real open session (after Stop or final set) stays alive at max relevanceScore (100).
+        session.stop(at: t0.addingTimeInterval(180))
+        let openNoTimer = try XCTUnwrap(LiveActivityDriver.makeContent(
+            for: session, next: nextDips, exerciseName: "Chest Dips", at: t0.addingTimeInterval(185)
+        ))
+        XCTAssertEqual(openNoTimer.relevanceScore, RestSession.ActivityRelevance.activeSession)
+        XCTAssertNil(openNoTimer.state.timer)
+        XCTAssertEqual(openNoTimer.state.phase, .resting)
+        XCTAssertFalse(openNoTimer.state.isOvertime)
+        XCTAssertNil(openNoTimer.staleDate)
+        let openFace = RestFace(openNoTimer.state, isStale: false)
+        XCTAssertEqual(openFace.displayName, "Chest Dips")
+        XCTAssertEqual(openFace.status, "Session active")
+        XCTAssertFalse(openFace.hasTimer)
+        XCTAssertFalse(openFace.isOver)
+        XCTAssertEqual(openFace.color, RestFace.restColor)
+
+        // Abandoned open session (>12h idle) expires and produces no Live Activity content.
+        session.dropIfAbandoned(at: t0.addingTimeInterval(12 * 3600 + 1))
+        XCTAssertFalse(session.hasOpenSession)
+        XCTAssertNil(LiveActivityDriver.makeContent(for: session, next: nextDips, exerciseName: "Chest Dips", at: t0.addingTimeInterval(12 * 3600 + 1)))
+
+        // RestController exercise switch updates currentExerciseName while preserving timer.startedAt,
+        // timer.endsAt, and timer.overtimeStartsAt.
+        let loggedRows = [
+            Workout.SetRow(weight: "135 lb", reps: 8, logged: true),
+            Workout.SetRow(weight: "135 lb", reps: 7),
+            Workout.SetRow(weight: "135 lb", reps: 6),
+        ]
+        rest.setWorkout(Workout(category: "Back", current: "t1", exercises: [
+            .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: loggedRows),
+            .init(id: "t2", name: "Chest Dips", groups: ["Chest & Abs"], restSeconds: 150, sets: rows),
+        ]), applied: [])
+        rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 150, allowanceSeconds: 42, allowanceReps: 8, at: .now) }
+        await RestCommands.settle()
+        XCTAssertTrue(rest.hasOpenSession)
+        let startedAtBeforeSwitch = try XCTUnwrap(rest.session.current?.startedAt)
+        let endsAtBeforeSwitch = try XCTUnwrap(rest.session.current?.endsAt)
+        let overtimeStartsAtBeforeSwitch = try XCTUnwrap(rest.session.current?.overtimeStartsAt)
+
+        rest.setWorkout(Workout(category: "Back", current: "t2", exercises: [
+            .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: loggedRows),
+            .init(id: "t2", name: "Chest Dips", groups: ["Chest & Abs"], restSeconds: 150, sets: rows),
+        ]), applied: [])
+        await RestCommands.settle()
+        XCTAssertEqual(rest.currentExerciseName, "Chest Dips")
+        XCTAssertEqual(rest.session.current?.startedAt, startedAtBeforeSwitch)
+        XCTAssertEqual(rest.session.current?.endsAt, endsAtBeforeSwitch)
+        XCTAssertEqual(rest.session.current?.overtimeStartsAt, overtimeStartsAtBeforeSwitch)
+        if ActivityAuthorizationInfo().areActivitiesEnabled {
+            let switchDeadline = ContinuousClock.now + .seconds(5)
+            var matched: Activity<RestActivityAttributes>?
+            while ContinuousClock.now < switchDeadline {
+                if let current = Activity<RestActivityAttributes>.activities.first(where: {
+                    ($0.activityState == .active || $0.activityState == .stale)
+                        && $0.content.state.exerciseName == "Chest Dips"
+                }) {
+                    matched = current
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertNotNil(matched, "Expected Live Activity exerciseName to update to Chest Dips")
+            XCTAssertEqual(matched?.content.relevanceScore, RestSession.ActivityRelevance.activeSession)
+            XCTAssertEqual(matched?.content.state.timer?.endsAt, endsAtBeforeSwitch)
+            XCTAssertEqual(matched?.content.state.timer?.overtimeStartsAt, overtimeStartsAtBeforeSwitch)
+        }
+
+        // Finishing the session clears hasOpenSession and ends the Live Activity.
+        _ = rest.finish()
+        await RestCommands.settle()
+        XCTAssertFalse(rest.hasOpenSession)
+        XCTAssertNil(rest.session.current)
+        if ActivityAuthorizationInfo().areActivitiesEnabled {
+            let endDeadline = ContinuousClock.now + .seconds(5)
+            var ended = false
+            while ContinuousClock.now < endDeadline {
+                let active = Activity<RestActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+                if active.isEmpty {
+                    ended = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            XCTAssertTrue(ended, "Expected Live Activity to end when session finishes")
+        }
+
+        // Opening an exercise immediately after finishing must NOT reopen the session.
+        rest.setWorkout(Workout(category: "Back", current: "t2", exercises: [
+            .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: rows),
+            .init(id: "t2", name: "Chest Dips", groups: ["Chest & Abs"], restSeconds: 150, sets: rows),
+        ]), applied: [])
+        await RestCommands.settle()
+        XCTAssertFalse(rest.hasOpenSession)
+        XCTAssertNil(LiveActivityDriver.makeContent(for: rest.session, next: rest.next, exerciseName: rest.currentExerciseName))
+
+        // Workout finished externally in the PWA on the same day (cloud pull clears sets and category
+        // without finishSession, while localStorage still retains current="t1") must also close the session.
+        rest.setWorkout(Workout(category: "Back", current: "t1", exercises: [
+            .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: loggedRows),
+        ]), applied: [])
+        rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 150, at: .now) }
+        await RestCommands.settle()
+        XCTAssertTrue(rest.hasOpenSession)
+        rest.setWorkout(Workout(category: nil, current: "t1", exercises: [
+            .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: rows),
+        ]), applied: [])
+        await RestCommands.settle()
+        XCTAssertFalse(rest.hasOpenSession)
+        XCTAssertNil(rest.session.current)
+    }
+
+    func testContentStateCodableRoundTripWithExerciseNameAndNilTimer() throws {
+        let t0 = Date(timeIntervalSince1970: 1_800_000_000)
+        let timer = RestTimer(key: "set:t1:0", label: "Test row", kind: .working,
+                              startedAt: t0, endsAt: t0.addingTimeInterval(150),
+                              allowanceSeconds: 42, allowanceReps: 8)
+        let next = NextSet(exercise: "t2", name: "Chest Dips", set: 0, weight: "", reps: 10)
+
+        // 1. Active timer + allowance phase + switched exerciseName survives encode/decode intact.
+        let withTimer = RestActivityAttributes.ContentState(
+            timer: timer, banked: 35, next: next, phase: .allowance, exerciseName: "Chest Dips"
+        )
+        let encodedWithTimer = try JSONEncoder().encode(withTimer)
+        let decodedWithTimer = try JSONDecoder().decode(RestActivityAttributes.ContentState.self, from: encodedWithTimer)
+        XCTAssertEqual(decodedWithTimer, withTimer)
+        XCTAssertEqual(decodedWithTimer.timer, timer)
+        XCTAssertEqual(decodedWithTimer.phase, .allowance)
+        XCTAssertEqual(decodedWithTimer.exerciseName, "Chest Dips")
+        XCTAssertEqual(decodedWithTimer.banked, 35)
+        XCTAssertEqual(decodedWithTimer.next, next)
+
+        // 2. Open no-timer gap (timer == nil) + exerciseName survives encode/decode intact.
+        let withoutTimer = RestActivityAttributes.ContentState(
+            timer: nil, banked: 50, next: next, phase: .resting, exerciseName: "Chest Dips"
+        )
+        let encodedWithoutTimer = try JSONEncoder().encode(withoutTimer)
+        let decodedWithoutTimer = try JSONDecoder().decode(RestActivityAttributes.ContentState.self, from: encodedWithoutTimer)
+        XCTAssertEqual(decodedWithoutTimer, withoutTimer)
+        XCTAssertNil(decodedWithoutTimer.timer)
+        XCTAssertEqual(decodedWithoutTimer.phase, .resting)
+        XCTAssertEqual(decodedWithoutTimer.exerciseName, "Chest Dips")
+        XCTAssertEqual(decodedWithoutTimer.banked, 50)
+
+        // 3. Legacy payload using `isOvertime: true` without `phase` or `exerciseName` still decodes cleanly.
+        let timerJSON = String(data: try JSONEncoder().encode(timer), encoding: .utf8)!
+        let legacyJSON = #"{"timer":\#(timerJSON),"banked":20,"isOvertime":true}"#
+        let decodedLegacy = try JSONDecoder().decode(RestActivityAttributes.ContentState.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(decodedLegacy.timer, timer)
+        XCTAssertEqual(decodedLegacy.banked, 20)
+        XCTAssertEqual(decodedLegacy.phase, .overtime)
+        XCTAssertTrue(decodedLegacy.isOvertime)
+        XCTAssertNil(decodedLegacy.exerciseName)
+    }
+
     func testFinalWorkingSetStopsRestTimer() async throws {
         // Log sets 0 and 1 (each starts a rest), then log final set 2 (must stop the rest and bank overtime).
         for expectedSet in 0..<2 {
@@ -384,6 +619,14 @@ final class IntentTests: XCTestCase {
         _ = try await LogSetIntent(finalSet).perform()
         XCTAssertNil(rest.session.current, "Rest timer must stop after the final working set")
         XCTAssertEqual(rest.session.banked, 25, accuracy: 3)
+        // Session remains open between exercises, so Live Activity stays alive at max relevance without timing.
+        XCTAssertTrue(rest.hasOpenSession)
+        let between = try XCTUnwrap(LiveActivityDriver.makeContent(
+            for: rest.session, next: rest.next, exerciseName: rest.currentExerciseName
+        ))
+        XCTAssertNil(between.state.timer)
+        XCTAssertFalse(between.state.isOvertime)
+        XCTAssertEqual(between.relevanceScore, RestSession.ActivityRelevance.activeSession)
     }
 
     /// The Watch draws this layout itself, so here it is drawn at the Smart Stack's documented sizes.
@@ -395,30 +638,35 @@ final class IntentTests: XCTestCase {
             let startedAt = left >= 0 ? start : endsAt.addingTimeInterval(-120)
             let timer = RestTimer(key: "k", label: label, kind: .working, startedAt: startedAt, endsAt: endsAt,
                                   allowanceSeconds: allowance, pausedAt: paused ? start : nil)
-            return RestFace(.init(timer: timer, banked: 65, next: next, phase: timer.phase(at: start)), isStale: false)
+            return RestFace(.init(timer: timer, banked: 65, next: next, phase: timer.phase(at: start), exerciseName: label), isStale: false)
         }
+        let noTimerFace = RestFace(.init(timer: nil, banked: 65, next: next, phase: .resting, exerciseName: "Chest Dips"), isStale: false)
         let faces = [
             state(95, "Test row", next: next),
             state(-15, "Test row", allowance: 42, next: next), // allowance (amber, 27s remaining)
             state(-84, "Test row", allowance: 42, next: next), // overtime (red, +0:42)
             state(95, "Incline press · Hammer Strength", paused: true, next: next),
+            noTimerFace,
             state(10, "Timer test", allowance: 0, next: nil),
         ]
         XCTAssertEqual(faces[0].phase, .resting)
         XCTAssertEqual(faces[1].phase, .allowance)
         XCTAssertEqual(faces[2].phase, .overtime)
+        XCTAssertFalse(faces[4].hasTimer)
+        XCTAssertEqual(faces[4].displayName, "Chest Dips")
         for face in faces {
-            let resting = face.timer.watchTimerInterval(for: .resting)
-            let allowance = face.timer.watchTimerInterval(for: .allowance)
-            let overtime = face.timer.watchTimerInterval(for: .overtime)
+            guard let timer = face.timer else { continue }
+            let resting = timer.watchTimerInterval(for: .resting)
+            let allowance = timer.watchTimerInterval(for: .allowance)
+            let overtime = timer.watchTimerInterval(for: .overtime)
             XCTAssertLessThanOrEqual(resting.lowerBound, resting.upperBound)
             XCTAssertLessThanOrEqual(allowance.lowerBound, allowance.upperBound)
             XCTAssertLessThanOrEqual(overtime.lowerBound, overtime.upperBound)
-            XCTAssertEqual(resting.upperBound, face.timer.endsAt)
+            XCTAssertEqual(resting.upperBound, timer.endsAt)
             XCTAssertEqual(resting.upperBound, allowance.lowerBound)
-            XCTAssertEqual(allowance.upperBound, face.timer.overtimeStartsAt)
+            XCTAssertEqual(allowance.upperBound, timer.overtimeStartsAt)
             XCTAssertEqual(allowance.upperBound, overtime.lowerBound)
-            XCTAssertEqual(overtime.upperBound.timeIntervalSince(face.timer.overtimeStartsAt), RestSession.abandonedAfter, accuracy: 0.5)
+            XCTAssertEqual(overtime.upperBound.timeIntervalSince(timer.overtimeStartsAt), RestSession.abandonedAfter, accuracy: 0.5)
         }
         for (name, size) in [("40mm", CGSize(width: 152, height: 69.5)), ("44mm", CGSize(width: 173, height: 76.5))] {
             let gallery = VStack(spacing: 10) {

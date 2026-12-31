@@ -13,6 +13,7 @@ final class RestController {
     private let notifier = RestNotifier()
     private var quick: QuickLog
     private var shownNext: NextSet?
+    private var shownExerciseName: String?
     private var hapticTimer: Timer?
     private var zeroTimer: Timer?
     private var zeroBackgroundTask = UIBackgroundTaskIdentifier.invalid
@@ -89,8 +90,18 @@ final class RestController {
     }
 
     func setWorkout(_ workout: Workout, applied: Set<UUID>) {
+        let previous = watch.shownWorkout
         watch.setWorkout(workout, applied: applied)
-        if next != shownNext { showNext() }
+        let nextShown = watch.shownWorkout
+        var reconciled = session
+        reconciled.reconcileWorkout(previous: previous, current: nextShown, at: .now)
+        if reconciled != session {
+            change { $0 = reconciled }
+            return
+        }
+        if next != shownNext || currentExerciseName != shownExerciseName {
+            showNext()
+        }
     }
 
     func receiveWatchEvents(_ events: [WatchEvent]) {
@@ -100,13 +111,18 @@ final class RestController {
     // MARK: Live Activity, notification and Shortcuts
 
     var next: NextSet? { quick.next(in: watch.shownWorkout) }
+    var hasOpenSession: Bool { session.hasOpenSession }
+    var currentExerciseName: String? { watch.shownWorkout.activeExerciseName }
 
     /// A timer test logs nothing, so it offers no set.
     private func showNext() {
         if quick.forgetOldEdit(in: watch.shownWorkout) { saveQuick() }
         shownNext = next
-        let offered = session.current?.kind == .test ? nil : shownNext
-        activity.show(session, next: offered)
+        shownExerciseName = currentExerciseName
+        let isTest = session.current?.kind == .test
+        let offered = isTest ? nil : shownNext
+        let exerciseName = isTest ? nil : shownExerciseName
+        activity.show(session, next: offered, exerciseName: exerciseName)
         notifier.schedule(session.current, next: offered)
     }
 
