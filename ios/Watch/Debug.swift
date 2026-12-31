@@ -6,7 +6,7 @@ import WidgetKit
 // Simulator only: invented data for screenshots, and a scripted workout for the paired-simulator test.
 
 extension PhoneState {
-    /// `rest:<seconds left>` (negative = overtime), `warmup`, `sides`, `picker` or `none`.
+    /// `rest:<seconds left>` (negative = overtime), `warmup`, `sides`, `longname`, `picker` or `none`.
     static func demo(_ name: String) -> PhoneState {
         func rows(_ weight: String, left: Int? = nil) -> [Workout.SetRow] {
             (0..<3).map { _ in Workout.SetRow(weight: weight, reps: 8, repsL: left) }
@@ -20,6 +20,7 @@ extension PhoneState {
             .init(id: "a", name: "Test row", groups: ["Back"], restSeconds: 150, sets: rows("135 lb"), bodyPart: "Back", warmups: demoWarmups),
             .init(id: "b", name: "Test side raise · Cable tower", groups: ["Shoulders & Legs"], restSeconds: 120, sets: rows("12.5 lb", left: 9)),
             .init(id: "c", name: "Test press", groups: ["Chest & Abs"], restSeconds: 150, sets: rows("45 + 25 / side")),
+            .init(id: "d", name: "Abdominal Noodles · Matrix Abdominal Crunch", groups: ["Chest & Abs"], restSeconds: 150, sets: rows("70 lb")),
         ]))
         let parts = name.split(separator: ":")
         if parts.first == "picker" { return state }
@@ -30,7 +31,7 @@ extension PhoneState {
                              at: .now.addingTimeInterval(-8))
             return state
         }
-        let exercise = name == "sides" ? "b" : "a"
+        let exercise = name == "sides" ? "b" : name == "longname" ? "d" : "a"
         let left = parts.count > 1 ? Double(parts[1]) ?? 0 : 75
         state.apply(WatchEvent(at: .now.addingTimeInterval(left - (exercise == "b" ? 120 : 150)), kind: .log, exercise: exercise, set: 0))
         return state

@@ -12,10 +12,10 @@ say "watch $id"
 run 200 xcrun simctl bootstatus "$id" -b > /dev/null || fail "boot"
 load
 run 60 xcrun simctl install "$id" "$1" || fail "install"
-for demo in warmup rest:95 rest:-42 sides picker complication; do
+for demo in warmup rest:95 rest:-42 sides longname picker complication; do
   SIMCTL_CHILD_LIFTLOG_DEMO=$demo run 60 xcrun simctl launch --terminate-running-process "$id" com.nickweseman.liftlog.watchkitapp || fail "launch $demo"
   sleep 5
   run 30 xcrun simctl io "$id" screenshot "build/shots/watch-${demo/:/_}.png" || fail "screenshot $demo"
 done
 run 30 xcrun simctl shutdown "$id"
-say "PASS  6 Watch screenshots"
+say "PASS  7 Watch screenshots"
