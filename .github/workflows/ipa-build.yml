@@ -51,7 +51,7 @@ jobs:
           (cd build/phone-only && zip -qry ../LiftLog-phone-only.ipa Payload)
           node scripts/inspect-ipa.mjs build/LiftLog-phone-only.ipa "${HEAD_SHA::7}" --phone-only | tee build/phone-only-report.txt
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: (success() || failure()) && hashFiles('build/LiftLog-phone-only.ipa') != ''
         with:
           name: LiftLog-phone-only
           path: |
@@ -59,7 +59,7 @@ jobs:
             build/phone-only-report.txt
             build/phone-only.log
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: (success() || failure()) && hashFiles('build/LiftLog.ipa') != ''
         with:
           name: LiftLog-ipa
           path: |
@@ -67,3 +67,11 @@ jobs:
             build/LiftLog-no-complication.ipa
             build/ipa-report.txt
             build/archive.log
+      - uses: actions/upload-artifact@v7
+        if: failure() && (hashFiles('build/LiftLog.ipa') == '' || hashFiles('build/LiftLog-phone-only.ipa') == '')
+        with:
+          name: LiftLog-build-logs
+          if-no-files-found: ignore
+          path: |
+            build/archive.log
+            build/phone-only.log

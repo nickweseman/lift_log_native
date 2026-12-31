@@ -58,13 +58,15 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
     strengthened with `.warning` + `.heavy`. Device haptic strength remains UNVERIFIED until retest.
   - **CI build-only IPA split & PR build SHA:** Aligned with `master`'s build-only `.github/workflows/ipa-build.yml`
     (`IPA Build`, 1 `xcode-27` runner on push/PR/dispatch building + inspecting + uploading `LiftLog-ipa` and
-    `LiftLog-phone-only` with `HEAD_SHA` = `github.event.pull_request.head.sha || github.sha`, `BUILD_SHA` on
+    `LiftLog-phone-only` only when their `.ipa` files exist — with failed-build logs uploaded separately as
+    `LiftLog-build-logs` — using `HEAD_SHA` = `github.event.pull_request.head.sha || github.sha`, `BUILD_SHA` on
     `web:build`, and `set -o pipefail`). Kept `.github/workflows/ios.yml` (`iOS Simulator Tests`) manual-only
-    (`workflow_dispatch`) so simulator runs never compete with IPA delivery for Mac runners, and pointed
-    `.github/workflows/ipa-inspect.yml` at `workflows: ["IPA Build"]`. Hardened WatchConnectivity initial sync retry +
-    `transferUserInfo` fallback in `PhoneLink` / `WatchLink` and extended `pair-test.sh` / `Debug.swift` to verify 3/3
-    Watch warm-ups confirmed by phone before Set 1/2 + undo.
-- Tests: 51 Node (`npm test`: 29 web, 3 simulator script, 13 IPA inspection, 6 artifact resolution), 39 shared rules
+    (`workflow_dispatch`) so simulator runs never compete with IPA delivery for Mac runners, pointed
+    `.github/workflows/ipa-inspect.yml` at `workflows: ["IPA Build"]`, and updated `scripts/resolve-ipa-artifact.mjs`
+    to skip log-only `LiftLog-ipa` artifacts from earlier failed/cancelled runs when resolving on `push`/`pull_request`.
+    Hardened WatchConnectivity initial sync retry + `transferUserInfo` fallback in `PhoneLink` / `WatchLink` and
+    extended `pair-test.sh` / `Debug.swift` to verify 3/3 Watch warm-ups confirmed by phone before Set 1/2 + undo.
+- Tests: 52 Node (`npm test`: 29 web, 3 simulator script, 13 IPA inspection, 7 artifact resolution), 39 shared rules
   (`Core`), 12 intent tests and 6 UI tests (4 main + 2 reinstall-over) in the iPhone simulator, one paired-simulator
   phone+Watch script.
 - Linux IPA static inspection: `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` and
@@ -91,7 +93,7 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 1. **Wait for PR #10 (`mc/issue-9`) CI:** `IPA Build` (`ipa-build.yml`) builds and uploads `LiftLog-ipa` and
    `LiftLog-phone-only`; `IPA Inspection` (`ipa-inspect.yml`) then statically verifies both IPAs on `ubuntu-latest`
-   via `workflow_run`, and `Tests` (`tests.yml`) runs the 51 Node tests and 39 `Core` Swift tests.
+   via `workflow_run`, and `Tests` (`tests.yml`) runs the 52 Node tests and 39 `Core` Swift tests.
 2. **Owner sign-off & real-device retest:** Once `IPA Build` and `IPA Inspection` are green, post the direct
    `LiftLog-ipa` download link, run ID, artifact ID, and head SHA on PR #10 / issue #9. Nick decides whether to accept
    the A1 diagnosis ("cause not established, reinstall-over precautions added") and reinstalls `LiftLog.ipa` over the

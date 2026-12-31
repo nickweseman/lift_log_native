@@ -221,7 +221,86 @@ test('push and pull_request resolve matching SHA, then master, then latest, and 
         fetchRepoArtifacts: () => [],
         fetchRunArtifacts: () => [],
       }),
-    /No non-expired LiftLog-ipa artifact found in repository Actions history/,
+    /No non-expired LiftLog-ipa artifact containing LiftLog\.ipa found in repository Actions history/,
+  );
+});
+
+test('push and pull_request skip log-only LiftLog-ipa artifacts and pick the next valid packaged IPA', () => {
+  const cancelledMaster = makeArtifact({
+    id: 18302883873,
+    name: 'LiftLog-ipa',
+    runId: 52899864223,
+    branch: 'master',
+    sha: '46c280a770133d129c0b8a56db1fd5ad6c254e43',
+  });
+  const failedPr = makeArtifact({
+    id: 18302757200,
+    name: 'LiftLog-ipa',
+    runId: 52899406447,
+    branch: 'mc/issue-9',
+    sha: 'a3634a453b45b1578ebdfa8cb1766538c365cd55',
+  });
+  const validBranch = makeArtifact({
+    id: 18297383998,
+    name: 'LiftLog-ipa',
+    runId: 52888034048,
+    branch: 'mc/issue-9',
+    sha: 'e0762a46717be3b5473e481e15c5103b1753ecad',
+  });
+  const validMaster = makeArtifact({
+    id: 18199805692,
+    name: 'LiftLog-ipa',
+    runId: 52649928583,
+    branch: 'master',
+    sha: '942f9ee928f059012f18a4adcbcd978c6fc4cbd3',
+  });
+
+  const probed = [];
+  const pickedMaster = resolveIpaArtifact({
+    repo: REPO,
+    eventName: 'pull_request',
+    githubSha: '33604427c7569481b7c2cd2e51773fadd48b86b3',
+    fetchRepoArtifacts: () => [cancelledMaster, failedPr, validBranch, validMaster],
+    fetchRunArtifacts: (runId) => (runId === '52649928583' ? [validMaster] : []),
+    hasFullIpa: (artifact) => {
+      probed.push(artifact.id);
+      return artifact.id === validMaster.id || artifact.id === validBranch.id;
+    },
+  });
+  assert.equal(pickedMaster.found, 'true');
+  assert.equal(pickedMaster.run_id, '52649928583');
+  assert.equal(pickedMaster.artifact_id, '18199805692');
+  assert.deepEqual(probed, [cancelledMaster.id, validMaster.id]);
+
+  // If the matching SHA has only a log-only artifact, fall through to master, then other branches.
+  const probedShaFallback = [];
+  const pickedFallback = resolveIpaArtifact({
+    repo: REPO,
+    eventName: 'pull_request',
+    githubSha: failedPr.workflow_run.head_sha,
+    fetchRepoArtifacts: () => [cancelledMaster, failedPr, validBranch],
+    fetchRunArtifacts: (runId) => (runId === '52888034048' ? [validBranch] : []),
+    hasFullIpa: (artifact) => {
+      probedShaFallback.push(artifact.id);
+      return artifact.id === validBranch.id;
+    },
+  });
+  assert.equal(pickedFallback.found, 'true');
+  assert.equal(pickedFallback.run_id, '52888034048');
+  assert.deepEqual(probedShaFallback, [failedPr.id, cancelledMaster.id, validBranch.id]);
+
+  // If every candidate lacks LiftLog.ipa, fail clearly.
+  assert.throws(
+    () =>
+      resolveIpaArtifact({
+        repo: REPO,
+        eventName: 'pull_request',
+        githubSha: '33604427c7569481b7c2cd2e51773fadd48b86b3',
+        fetchRepoArtifacts: () => [cancelledMaster, failedPr],
+        fetchRunArtifacts: () => [],
+        hasFullIpa: () => false,
+      }),
+    /No non-expired LiftLog-ipa artifact containing LiftLog\.ipa found in repository Actions history/,
   );
 });
 
