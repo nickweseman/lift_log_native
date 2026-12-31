@@ -8,6 +8,7 @@ final class RestController {
     nonisolated static let didChange = Notification.Name("RestControllerDidChange")
 
     private(set) var session: RestSession
+    private var droppedAbandonedSession = false
     private let activity = LiveActivityDriver()
     private let watch = WatchLink()
     private let notifier = RestNotifier()
@@ -54,13 +55,13 @@ final class RestController {
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated {
                 self?.endZeroBackgroundTask()
-                self?.change { $0.dropIfAbandoned(at: .now) }
+                self?.dropAbandonedIfNeeded()
             }
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.handleDidEnterBackground() }
         }
-        change { $0.dropIfAbandoned(at: .now) }
+        dropAbandonedIfNeeded()
         #if DEBUG
         logFromWatchForTest()
         #endif
@@ -79,8 +80,19 @@ final class RestController {
     }
     #endif
 
+    private func dropAbandonedIfNeeded() {
+        change {
+            if $0.dropIfAbandoned(at: .now) {
+                self.droppedAbandonedSession = true
+            }
+        }
+    }
+
     func change(_ body: (inout RestSession) -> Void) {
         body(&session)
+        if session.current != nil || session.sessionStartedAt != nil || session.banked > 0 {
+            droppedAbandonedSession = false
+        }
         if let data = try? JSONEncoder().encode(session) { UserDefaults.standard.set(data, forKey: Self.storeKey) }
         showNext()
         watch.send(session)
@@ -94,9 +106,16 @@ final class RestController {
         watch.setWorkout(workout, applied: applied)
         let nextShown = watch.shownWorkout
         var reconciled = session
-        reconciled.reconcileWorkout(previous: previous, current: nextShown, at: .now)
+        let abandoned = reconciled.dropIfAbandoned(at: .now)
+        let hasPendingStart = watch.journal.pending.contains { $0.kind == .log || $0.kind == .warmup }
+        if !hasPendingStart {
+            reconciled.reconcileWorkout(previous: previous, current: nextShown, at: .now)
+        }
         if reconciled != session {
-            change { $0 = reconciled }
+            change {
+                if abandoned { self.droppedAbandonedSession = true }
+                $0 = reconciled
+            }
             return
         }
         if next != shownNext || currentExerciseName != shownExerciseName {
@@ -241,10 +260,20 @@ final class RestController {
     func noteUndone(_ key: String) { watch.noteUndone(key) }
 
     func finish() -> TimeInterval {
+        finishSummary().overtime
+    }
+
+    func finishSummary(at now: Date = .now) -> (overtime: TimeInterval, startedAt: Date?) {
         watch.finishSession()
-        var total: TimeInterval = 0
-        change { total = $0.finish() }
-        return total
+        droppedAbandonedSession = false
+        var summary: (overtime: TimeInterval, startedAt: Date?) = (0, nil)
+        change { summary = $0.finishSummary(at: now) }
+        return summary
+    }
+
+    func resetSession(keepingStartedAt newStart: Date? = nil) {
+        droppedAbandonedSession = false
+        change { $0.reset(keepingStartedAt: newStart) }
     }
 
     // MARK: Phase-crossing Live Activity updates & Haptics (iOS allows haptics only while the app is open)
@@ -365,6 +394,7 @@ final class RestController {
         if let current = session.current {
             var values: [String: Any] = [
                 "key": current.key, "label": current.label, "kind": current.kind.rawValue,
+                "startedAt": ms(current.startedAt),
                 "endsAt": ms(current.endsAt), "allowanceSeconds": current.allowanceSeconds,
             ]
             if let allowanceReps = current.allowanceReps { values["allowanceReps"] = allowanceReps }
@@ -374,6 +404,8 @@ final class RestController {
         var state: [String: Any] = [
             "timer": timer,
             "banked": session.banked,
+            "sessionStartedAt": session.sessionStartedAt.map(ms) ?? NSNull(),
+            "sessionAbandoned": droppedAbandonedSession,
             "haptics": Settings.haptics,
             "allowanceSetup": Settings.allowanceSetup,
             "allowancePerRep": Settings.allowancePerRep,

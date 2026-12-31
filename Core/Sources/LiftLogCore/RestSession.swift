@@ -243,6 +243,20 @@ public struct RestSession: Codable, Hashable, Sendable {
         }
     }
 
+    /// Restores persisted in-progress session timer metadata (e.g. after relaunch or cloud sync)
+    /// without discarding an active rest, moving `sessionStartedAt` forward, or reviving an abandoned session.
+    public mutating func restore(startedAt: Date?, banked restoredBanked: TimeInterval?, at now: Date = .now) {
+        if let startedAt, current == nil, now.timeIntervalSince(startedAt) > Self.sessionAbandonedAfter {
+            return
+        }
+        if let startedAt {
+            recordSessionStart(at: startedAt)
+        }
+        if let restoredBanked, restoredBanked.isFinite, restoredBanked > 0, current == nil, restoredBanked > banked {
+            banked = restoredBanked
+        }
+    }
+
     private func countedOvertime(at now: Date, allowanceOverride: TimeInterval? = nil) -> TimeInterval {
         guard let current, current.kind == .working else { return 0 }
         if let allowanceOverride {
@@ -344,20 +358,50 @@ public struct RestSession: Codable, Hashable, Sendable {
         return total
     }
 
+    /// Captures the Watch-displayed total overtime (`totalOvertime(at:)`, allowance-adjusted and including
+    /// any running working-set overtime) plus `sessionStartedAt`, then resets the session on workout finish.
+    public mutating func finishSummary(at now: Date) -> (overtime: TimeInterval, startedAt: Date?) {
+        let total = totalOvertime(at: now)
+        let startedAt = sessionStartedAt
+        self = RestSession()
+        return (total, startedAt)
+    }
+
+    /// Clears prior-session timer state (e.g. when a cloud pull replaces the session after a PWA finish).
+    /// When `keepingStartedAt` is provided (pending Watch `warmup`/`log` event(s) already belong to the new
+    /// session), keeps that start timestamp and any running rest started at or after it while discarding the
+    /// prior session's start, banked overage, and undo history.
+    public mutating func reset(keepingStartedAt newStart: Date? = nil) {
+        guard let newStart else {
+            self = RestSession()
+            return
+        }
+        let keptCurrent = current.flatMap { $0.startedAt >= newStart ? $0 : nil }
+        self = RestSession()
+        sessionStartedAt = newStart
+        current = keptCurrent
+    }
+
     /// Clears a rest or open session forgotten long ago (left the gym without finishing),
     /// so it cannot count or keep a Live Activity open indefinitely.
-    public mutating func dropIfAbandoned(at now: Date) {
+    /// Returns true if an abandoned session was cleared.
+    @discardableResult
+    public mutating func dropIfAbandoned(at now: Date) -> Bool {
         if let current {
             if let pausedAt = current.pausedAt {
-                guard now.timeIntervalSince(pausedAt) > Self.sessionAbandonedAfter else { return }
+                guard now.timeIntervalSince(pausedAt) > Self.sessionAbandonedAfter else { return false }
                 self = RestSession()
+                return true
             } else {
-                guard now.timeIntervalSince(current.overtimeStartsAt) > Self.abandonedAfter else { return }
+                guard now.timeIntervalSince(current.overtimeStartsAt) > Self.abandonedAfter else { return false }
                 self = RestSession()
+                return true
             }
         } else if let sessionStartedAt, now.timeIntervalSince(sessionStartedAt) > Self.sessionAbandonedAfter {
             self = RestSession()
+            return true
         }
+        return false
     }
 
     /// Reconciles local session state against a workout snapshot from the web page / cloud pull:

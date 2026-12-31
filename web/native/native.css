@@ -96,6 +96,10 @@ body.resting .app {
   font-size: 26px;
   font-variant-numeric: tabular-nums;
 }
+.timerstats {
+  margin-top: 2px;
+  font-variant-numeric: tabular-nums;
+}
 .buildmark {
   text-align: center;
 }

@@ -762,8 +762,150 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
 
     // Idle session abandoned past 12h is cleared; <= 12h stays active.
     var idle = betweenReloaded
-    idle.dropIfAbandoned(at: at(12 * 3600))
+    let droppedAtBoundary = idle.dropIfAbandoned(at: at(12 * 3600))
+    #expect(!droppedAtBoundary)
     #expect(idle.sessionStartedAt == t0)
-    idle.dropIfAbandoned(at: at(12 * 3600 + 1))
+    let droppedAfterBoundary = idle.dropIfAbandoned(at: at(12 * 3600 + 1))
+    #expect(droppedAfterBoundary)
     #expect(idle == RestSession())
+
+    // Paused rest abandoned past 12h also reports true from dropIfAbandoned.
+    var paused = resting(60)
+    paused.togglePause(at: at(20))
+    let droppedPausedAtBoundary = paused.dropIfAbandoned(at: at(20 + 12 * 3600))
+    #expect(!droppedPausedAtBoundary)
+    #expect(paused.hasOpenSession)
+    let droppedPausedAfterBoundary = paused.dropIfAbandoned(at: at(21 + 12 * 3600))
+    #expect(droppedPausedAfterBoundary)
+    #expect(paused == RestSession())
+}
+
+@Test func finishSummaryCapturesRunningAllowanceAdjustedOvertimeAndSessionStart() {
+    let allowance = SetAllowance.default.seconds(forReps: 8) // 10 + 4*8 = 42s
+    var s = RestSession()
+    s.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30, allowanceSeconds: 50, at: t0)
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150, allowanceSeconds: allowance, at: at(60))
+    // Set 2 at 60 + 150 + 42 + 30 = 282s -> 30s banked; starts 150s rest + 42s allowance (overtime starts at 474s).
+    s.start(key: "set:a:1", label: "Row", kind: .working, seconds: 150,
+            allowanceSeconds: allowance, previousAllowance: allowance, at: at(282))
+    #expect(s.banked == 30)
+
+    // Finishing during the allowance window (460s < 474s) counts only banked 30s.
+    var duringAllowance = s
+    let allowSummary = duringAllowance.finishSummary(at: at(460))
+    #expect(allowSummary.overtime == 30)
+    #expect(allowSummary.startedAt == t0)
+    #expect(duringAllowance == RestSession())
+
+    // Finishing 120s into overtime (594s = 474 + 120) captures totalOvertime(at:) = 30 + 120 = 150s (matches Watch).
+    #expect(s.totalOvertime(at: at(594)) == 150)
+    let overSummary = s.finishSummary(at: at(594))
+    #expect(overSummary.overtime == 150)
+    #expect(overSummary.startedAt == t0)
+    #expect(s == RestSession())
+
+    // Finishing during a running warm-up overtime does not add warm-up overtime to session total.
+    var wu = RestSession()
+    wu.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30, allowanceSeconds: 0, at: t0)
+    let wuSummary = wu.finishSummary(at: at(200))
+    #expect(wuSummary.overtime == 0)
+    #expect(wuSummary.startedAt == t0)
+}
+
+@Test func restoreSessionTimerPreservesRecentStartAndBankedAndRejectsAbandoned() {
+    var s = RestSession()
+    s.restore(startedAt: t0, banked: 120, at: at(1800))
+    #expect(s.sessionStartedAt == t0)
+    #expect(s.banked == 120)
+    #expect(s.current == nil)
+
+    // Does not move startedAt forward or lower banked, and nil/negative/NaN inputs are safe.
+    s.restore(startedAt: at(300), banked: 40, at: at(1900))
+    #expect(s.sessionStartedAt == t0)
+    #expect(s.banked == 120)
+    s.restore(startedAt: nil, banked: nil, at: at(1900))
+    s.restore(startedAt: nil, banked: -10, at: at(1900))
+    s.restore(startedAt: nil, banked: .nan, at: at(1900))
+    #expect(s.sessionStartedAt == t0)
+    #expect(s.banked == 120)
+
+    // Does not overwrite banked while an active rest is running, but still keeps an earlier startedAt.
+    var active = RestSession()
+    active.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150, at: at(600))
+    active.restore(startedAt: t0, banked: 90, at: at(610))
+    #expect(active.sessionStartedAt == t0)
+    #expect(active.banked == 0)
+    #expect(active.current?.key == "set:a:0")
+
+    // Abandoned saved timer (>12h old) is rejected and not restored into an empty session.
+    var nextDay = RestSession()
+    nextDay.restore(startedAt: t0, banked: 95, at: at(24 * 3600))
+    #expect(nextDay == RestSession())
+
+    // reset() clears active rest, banked overtime, and sessionStartedAt (e.g. after a PWA finish pull).
+    active.reset()
+    #expect(active == RestSession())
+}
+
+@Test func resetKeepingStartedAtClearsOldSessionWhilePreservingNewWatchStartAndRest() {
+    let workout = Workout(exercises: [
+        .init(id: "t1", name: "Row", groups: ["Back"], restSeconds: 150, sets: [
+            .init(weight: "135 lb", reps: 8),
+            .init(weight: "135 lb", reps: 8),
+            .init(weight: "135 lb", reps: 8),
+        ]),
+    ])
+    let allowance = SetAllowance.default.seconds(forReps: 8) // 42s
+
+    // Workout 1 started at t0 (15:00Z), banked 40s overtime, and left a running rest from +232s.
+    var rest = RestSession()
+    rest.start(key: "set:t1:0", label: "Row", kind: .working, seconds: 150,
+               allowanceSeconds: allowance, at: t0)
+    rest.start(key: "set:t1:1", label: "Row", kind: .working, seconds: 150,
+               allowanceSeconds: allowance, previousAllowance: allowance, at: at(232))
+    #expect(rest.sessionStartedAt == t0)
+    #expect(rest.banked == 40)
+
+    // Workout 1 was finished in the PWA at +3600s (16:00Z), then Watch logs Set 1 of Workout 2 at +10800s (18:00Z)
+    // before the phone pulls. Applying that Watch event keeps the old 15:00Z start and adds stale overtime.
+    var phone = PhoneState(workout: workout, rest: rest)
+    let watchSetAt = at(3 * 3600)
+    phone.apply(WatchEvent(at: watchSetAt, kind: .log, exercise: "t1", set: 0, reps: 8))
+    #expect(phone.rest.sessionStartedAt == t0)
+    #expect(phone.rest.banked > 40)
+    #expect(phone.rest.current?.startedAt == watchSetAt)
+
+    // Cloud pull detects the new session and calls reset(keepingStartedAt: 18:00Z).
+    phone.rest.reset(keepingStartedAt: watchSetAt)
+    #expect(phone.rest.sessionStartedAt == watchSetAt)
+    #expect(phone.rest.hasOpenSession)
+    #expect(phone.rest.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+    #expect(phone.rest.banked == 0)
+    #expect(phone.rest.current?.key == "set:t1:0")
+    #expect(phone.rest.current?.startedAt == watchSetAt)
+    #expect(phone.rest.current?.endsAt == watchSetAt.addingTimeInterval(150))
+
+    // Undoing the Watch set after reset cannot resurrect Workout 1's old start or banked overtime.
+    var afterUndo = phone.rest
+    afterUndo.undoStart(key: "set:t1:0")
+    #expect(afterUndo.current == nil)
+    #expect(afterUndo.banked == 0)
+    #expect(afterUndo.sessionStartedAt == watchSetAt)
+
+    // Finishing Workout 2 at 18:30Z after stopping the rest records 18:00Z start and 0s overage,
+    // and closes the session for Live Activity relevance.
+    phone.rest.stop(at: watchSetAt.addingTimeInterval(100))
+    let summary = phone.rest.finishSummary(at: watchSetAt.addingTimeInterval(1800))
+    #expect(summary.startedAt == watchSetAt)
+    #expect(summary.overtime == 0)
+    #expect(!phone.rest.hasOpenSession)
+    #expect(phone.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // If the running rest started BEFORE keepingStartedAt (stale rest from Workout 1), it is dropped.
+    var staleRest = RestSession()
+    staleRest.start(key: "set:t1:0", label: "Row", kind: .working, seconds: 150, at: t0)
+    staleRest.reset(keepingStartedAt: watchSetAt)
+    #expect(staleRest.sessionStartedAt == watchSetAt)
+    #expect(staleRest.banked == 0)
+    #expect(staleRest.current == nil)
 }
