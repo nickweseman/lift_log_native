@@ -575,4 +575,21 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     abandoned.rest.reconcileWorkout(previous: abandoned.workout, current: abandoned.workout, at: at(12 * 3600 + 1))
     #expect(!abandoned.rest.hasOpenSession)
     #expect(abandoned.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // 6. Session date change (Workout.wasFinishedElsewhere from #24) closes RestSession even if category was nil.
+    var prevWithSession = Workout(category: nil, current: "a", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows),
+    ])
+    prevWithSession.session = "2026-12-31T09:00:00Z"
+    var sessionEnded = PhoneState(workout: prevWithSession)
+    sessionEnded.apply(log("a", set: 0, reps: 8, at: t0))
+    #expect(sessionEnded.rest.hasOpenSession)
+    var nextWithSession = Workout(category: nil, current: "a", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows),
+    ])
+    nextWithSession.session = "2026-12-31T10:30:00Z"
+    sessionEnded.rest.reconcileWorkout(previous: sessionEnded.workout, current: nextWithSession, at: at(600))
+    #expect(!sessionEnded.rest.hasOpenSession)
+    #expect(sessionEnded.rest.current == nil)
+    #expect(sessionEnded.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
 }

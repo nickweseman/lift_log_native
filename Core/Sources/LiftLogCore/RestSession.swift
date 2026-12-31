@@ -372,9 +372,10 @@ public struct RestSession: Codable, Hashable, Sendable {
         guard hasOpenSession else { return }
         let clearedWorkingSets = previous.hasLoggedSets && !nextWorkout.hasLoggedSets
         let clearedWarmups = previous.hasCompletedWarmups && !nextWorkout.hasCompletedWarmups
-        let finishedExternally = clearedWorkingSets
-            && nextWorkout.category == nil
-            && (previous.category != nil || nextWorkout.current == nil)
+        let finishedExternally = previous.wasFinishedElsewhere(comparedTo: nextWorkout)
+            || (clearedWorkingSets
+                && nextWorkout.category == nil
+                && (previous.category != nil || nextWorkout.current == nil))
         let nothingLeft = (clearedWorkingSets || clearedWarmups)
             && !nextWorkout.hasLoggedSets
             && !nextWorkout.hasCompletedWarmups
