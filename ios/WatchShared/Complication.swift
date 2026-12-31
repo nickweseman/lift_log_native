@@ -35,12 +35,18 @@ struct ComplicationEntry: TimelineEntry {
     var isOver: Bool { rest?.isOver(at: date) ?? false }
     var color: Color { isOver ? .red : .green }
 
-    /// The system keeps this text counting, down to zero and then up, without waking the app.
+    /// Uses `Text(timerInterval:...)` instead of `style: .timer` so watchOS keeps digital `m:ss` / `+m:ss`
+    /// formatting instead of degrading to relative prose ("<1 minute", "1 minute").
     @ViewBuilder var time: some View {
         if let rest, let pausedAt = rest.pausedAt {
-            Text(clockText(isOver ? rest.overtime(at: pausedAt) : rest.remaining(at: pausedAt).rounded(.up)))
+            Text((isOver ? "+" : "")
+                + clockText(isOver ? rest.overtime(at: pausedAt) : rest.remaining(at: pausedAt).rounded(.up)))
         } else if let rest {
-            Text(rest.endsAt, style: .timer)
+            if isOver {
+                Text("+\(timerInterval: rest.watchTimerInterval(isOver: true), pauseTime: nil, countsDown: false, showsHours: false)")
+            } else {
+                Text(timerInterval: rest.watchTimerInterval(isOver: false), pauseTime: nil, countsDown: true, showsHours: false)
+            }
         }
     }
 }
@@ -76,7 +82,7 @@ enum ComplicationView {
                         Text(entry.state?.exercise == nil ? "Tap to open" : "No rest running").foregroundStyle(.secondary)
                     } else {
                         HStack {
-                            entry.time.font(.title3.bold()).monospacedDigit().foregroundStyle(entry.color)
+                            entry.time.font(.title3.bold()).monospacedDigit().lineLimit(1).minimumScaleFactor(0.7).foregroundStyle(entry.color)
                             Text(entry.rest?.pausedAt != nil ? "paused" : entry.isOver ? "over" : "rest").foregroundStyle(.secondary)
                         }
                     }

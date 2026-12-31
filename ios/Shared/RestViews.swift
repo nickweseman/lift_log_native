@@ -43,6 +43,26 @@ struct RestFace {
         .foregroundStyle(color)
     }
 
+    /// Watch Smart Stack timer text. Uses `Text(timerInterval:...)` instead of `style: .timer` so watchOS
+    /// always renders digital `m:ss` / `+m:ss` and never degrades to relative prose ("<1 min...", "1 minute")
+    /// under Smart Stack or Always-On reduced cadence. Phone Lock Screen and Dynamic Island keep `time`.
+    var watchTime: some View {
+        Group {
+            if let pausedAt = timer.pausedAt {
+                Text((isOver ? "+" : "")
+                    + clockText(isOver ? timer.overtime(at: pausedAt) : timer.remaining(at: pausedAt).rounded(.up)))
+            } else if isOver {
+                Text("+\(timerInterval: timer.watchTimerInterval(isOver: true), pauseTime: nil, countsDown: false, showsHours: false)")
+            } else {
+                Text(timerInterval: timer.watchTimerInterval(isOver: false), pauseTime: nil, countsDown: true, showsHours: false)
+            }
+        }
+        .monospacedDigit()
+        .multilineTextAlignment(.trailing)
+        .lineLimit(1)
+        .foregroundStyle(color)
+    }
+
     var status: String {
         if isPaused { return "Paused" }
         if isOver { return "OVERTIME" }
@@ -129,7 +149,7 @@ struct SmartStackRest: View {
             HStack(spacing: 4) {
                 Text(rest.timer.label).font(.system(size: 13, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
-                rest.time.font(.system(size: 28, weight: .bold)).minimumScaleFactor(0.6).frame(maxWidth: 82, alignment: .trailing)
+                rest.watchTime.font(.system(size: 28, weight: .bold)).minimumScaleFactor(0.55).frame(maxWidth: 82, alignment: .trailing)
             }
             .frame(maxHeight: .infinity)
             HStack(spacing: 4) {

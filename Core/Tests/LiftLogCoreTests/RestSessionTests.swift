@@ -206,6 +206,36 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(clockText(-3) == "0:00")
 }
 
+@Test func watchTimerIntervalCoversCountdownOvertimeAndEdgeCases() {
+    var s = resting(150)
+    let timer = s.current!
+    let countdown = timer.watchTimerInterval(isOver: false)
+    #expect(countdown.lowerBound == t0)
+    #expect(countdown.upperBound == at(150))
+
+    let overtime = timer.watchTimerInterval(isOver: true)
+    #expect(overtime.lowerBound == at(150))
+    #expect(overtime.upperBound == at(150 + RestSession.abandonedAfter))
+
+    // Extend from overtime resets countdown bounds cleanly to the new endsAt
+    s.extend(at: at(200))
+    let extended = s.current!
+    #expect(extended.watchTimerInterval(isOver: false) == t0...at(230))
+    #expect(extended.watchTimerInterval(isOver: true) == at(230)...at(230 + RestSession.abandonedAfter))
+
+    // Shortening to zero clamps cleanly without producing an invalid range
+    var short = resting(20)
+    short.shorten(at: at(5))
+    let clamped = short.current!
+    #expect(clamped.watchTimerInterval(isOver: false) == t0...at(5))
+    #expect(clamped.watchTimerInterval(isOver: true) == at(5)...at(5 + RestSession.abandonedAfter))
+
+    // Defensive guard when startedAt > endsAt (synthetic/skewed input): lowerBound never exceeds upperBound
+    let skewed = RestTimer(key: "k", label: "Row", kind: .working, startedAt: at(100), endsAt: at(60))
+    #expect(skewed.watchTimerInterval(isOver: false) == at(60)...at(60))
+    #expect(skewed.watchTimerInterval(isOver: true) == at(60)...at(60 + RestSession.abandonedAfter))
+}
+
 @Test func serverAddress() {
     #expect(ServerAddress.normalize(" lift.example.com/ ") == "https://lift.example.com")
     #expect(ServerAddress.normalize("https://Lift.example.com/api/sync?x=1") == "https://lift.example.com")
