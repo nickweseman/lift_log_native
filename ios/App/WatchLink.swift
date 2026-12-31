@@ -15,6 +15,7 @@ final class WatchLink: NSObject {
     /// Reads or replaces the rest timer owned by RestController.
     var currentRest: () -> RestSession = { RestSession() }
     var setRest: (RestSession) -> Void = { _ in }
+    var settleActivity: @MainActor () async -> Void = {}
 
     private(set) var journal: WatchJournal
     /// As last sent by the page, without pending events.
@@ -128,9 +129,11 @@ final class WatchLink: NSObject {
         guard !new.isEmpty else { return }
         new.forEach { next.apply($0) }
         save()
-        beginBackground()
-        PageHost.load() // the app may have been started just for this, with no screen
-        setRest(next.rest) // also tells the page, which then saves the events
+        if new.contains(where: { $0.kind.affectsWorkout }) {
+            beginBackground()
+            PageHost.load() // the app may have been started just for this, with no screen
+        }
+        setRest(next.rest) // also tells the page, which then saves any pending workout events
     }
 
     /// Time for the page to save when the phone is locked in a pocket. If iOS ends it early, the events are
@@ -148,13 +151,14 @@ final class WatchLink: NSObject {
         background = .invalid
     }
 
-    private func handle(_ message: ReceivedMessage) {
+    private func handle(_ message: ReceivedMessage) async {
         let events = WatchMessage.decode([WatchEvent].self, from: message.values[WatchMessage.eventsKey]) ?? []
         #if DEBUG
         logger.info("handle watch msg hasReply=\(message.reply != nil) hasReq=\(message.values[WatchMessage.requestKey] != nil) events=\(events.count)")
         #endif
         lastFromWatch = events.last?.at ?? lastFromWatch
         receive(events)
+        if !events.isEmpty { await settleActivity() }
         if let reply = message.reply {
             reply(self.message(state(rest: currentRest())) ?? [:])
         } else if !events.isEmpty || message.values[WatchMessage.requestKey] != nil {
@@ -188,17 +192,17 @@ extension WatchLink: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
         let received = ReceivedMessage(values: message, reply: replyHandler)
-        Task { @MainActor in handle(received) }
+        Task { @MainActor in await handle(received) }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
         let received = ReceivedMessage(values: message, reply: nil)
-        Task { @MainActor in handle(received) }
+        Task { @MainActor in await handle(received) }
     }
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo info: [String: Any]) {
         let received = ReceivedMessage(values: info, reply: nil)
-        Task { @MainActor in handle(received) }
+        Task { @MainActor in await handle(received) }
     }
 }
 

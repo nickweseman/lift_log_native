@@ -47,6 +47,7 @@ final class RestController {
         watch.onChange = { [weak self] in self?.notifyPage() }
         watch.currentRest = { [weak self] in self?.session ?? RestSession() }
         watch.setRest = { [weak self] rest in self?.change { $0 = rest } }
+        watch.settleActivity = { [weak self] in await self?.activity.settled() }
         watch.activate()
         activity.onChange = { [weak self] in self?.notifyPage() }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in

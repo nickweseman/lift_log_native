@@ -174,3 +174,10 @@ test('Watch receives warm-up plans and warm-up ticks sync to phone without writi
   await watch(app, log('s1', 't1', 0, 10));
   assert.deepEqual(loggedReps(app, 't1'), [10]);
 });
+
+test('togglePause Watch events are safely ignored by web workout sync without mutating sets', async () => {
+  const app = await loadApp();
+  await watch(app, { id: 'p1', kind: 'togglePause', exercise: 't1', restKey: 'set:t1:0', paused: true, at: 1 });
+  assert.deepEqual(loggedReps(app, 't1'), []);
+  assert.deepEqual(app.json('native.pending'), []);
+});

@@ -277,10 +277,10 @@ public struct RestSession: Codable, Hashable, Sendable {
     public mutating func togglePause(at now: Date) {
         guard var timer = current else { return }
         if let pausedAt = timer.pausedAt {
-            timer.endsAt.addTimeInterval(now.timeIntervalSince(pausedAt))
+            timer.endsAt.addTimeInterval(max(0, now.timeIntervalSince(pausedAt)))
             timer.pausedAt = nil
         } else {
-            timer.pausedAt = now
+            timer.pausedAt = max(timer.startedAt, now)
         }
         current = timer
     }

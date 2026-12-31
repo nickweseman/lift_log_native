@@ -2,7 +2,13 @@ import Foundation
 
 /// A tap outside the web page: on the Watch, the Live Activity, the notification or in Shortcuts. The id makes delivery safe to repeat: each id is acted on once.
 public struct WatchEvent: Codable, Hashable, Sendable, Identifiable {
-    public enum Kind: String, Codable, Sendable { case log, undo, pick, warmup, undoWarmup }
+    public enum Kind: String, Codable, Sendable {
+        case log, undo, pick, warmup, undoWarmup, togglePause
+
+        /// Whether the web page must persist this event into workout data.
+        /// Timer-only actions (pause/resume) live in Swift's `RestSession` and need no page confirmation.
+        public var affectsWorkout: Bool { self != .togglePause }
+    }
 
     public var id: UUID
     public var at: Date
@@ -14,9 +20,14 @@ public struct WatchEvent: Codable, Hashable, Sendable, Identifiable {
     public var repsL: Int?
     /// For undo: the log event being undone, if it came from the Watch.
     public var undoes: UUID?
+    /// For togglePause: the rest timer key being toggled, so a delayed tap never toggles a newer rest.
+    public var restKey: String?
+    /// For togglePause: intended paused state (true = pause, false = resume), preventing simultaneous
+    /// Watch + phone taps from cancelling each other out; nil toggles unconditionally.
+    public var paused: Bool?
 
-    public init(id: UUID = UUID(), at: Date, kind: Kind, exercise: String, set: Int? = nil, reps: Int? = nil,
-                repsL: Int? = nil, undoes: UUID? = nil) {
+    public init(id: UUID = UUID(), at: Date, kind: Kind, exercise: String = "", set: Int? = nil, reps: Int? = nil,
+                repsL: Int? = nil, undoes: UUID? = nil, restKey: String? = nil, paused: Bool? = nil) {
         self.id = id
         self.at = at
         self.kind = kind
@@ -25,6 +36,8 @@ public struct WatchEvent: Codable, Hashable, Sendable, Identifiable {
         self.reps = reps
         self.repsL = repsL
         self.undoes = undoes
+        self.restKey = restKey
+        self.paused = paused
     }
 }
 
@@ -42,7 +55,7 @@ public struct WatchJournal: Codable, Sendable {
         guard !handled.contains(event.id) else { return false }
         handled.insert(event.id, at: 0)
         handled = Array(handled.prefix(Self.kept))
-        pending.append(event)
+        if event.kind.affectsWorkout { pending.append(event) }
         return true
     }
 

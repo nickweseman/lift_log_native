@@ -94,6 +94,63 @@ final class IntentTests: XCTestCase {
         XCTAssertNil(rest.session.current?.pausedAt)
     }
 
+    func testWatchPauseSyncsWithPhoneLiveActivityAndResumesFromEitherSurface() async throws {
+        // 1. Pause during set-time allowance from Watch -> phone session + Live Activity reflect paused amber allowance.
+        let allowanceStart = Date.now.addingTimeInterval(-75) // 60s rest + 42s allowance -> 15s into allowance
+        rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 60, allowanceSeconds: 42, allowanceReps: 8, at: allowanceStart) }
+        await RestCommands.settle()
+        let allowancePauseAt = Date.now
+        rest.receiveWatchEvents([WatchEvent(at: allowancePauseAt, kind: .togglePause, exercise: "t1", restKey: "set:t1:0", paused: true)])
+        await RestCommands.settle()
+        let pausedAllowance = try XCTUnwrap(rest.session.current)
+        XCTAssertNotNil(pausedAllowance.pausedAt)
+        XCTAssertEqual(pausedAllowance.phase(at: allowancePauseAt.addingTimeInterval(300)), .allowance)
+        let allowanceFace = RestFace(.init(timer: pausedAllowance, banked: rest.session.banked, next: rest.next, phase: pausedAllowance.phase(at: allowancePauseAt)), isStale: false)
+        XCTAssertTrue(allowanceFace.isPaused)
+        XCTAssertEqual(allowanceFace.phase, .allowance)
+        XCTAssertEqual(allowanceFace.status, "Paused")
+        XCTAssertEqual(rest.session.totalOvertime(at: allowancePauseAt.addingTimeInterval(300)), 0)
+        XCTAssertTrue(pending.isEmpty, "Watch pause must not queue a pending workout write")
+
+        // 2. Pause during overtime from Watch -> phone session + Live Activity reflect paused overtime; overage freezes.
+        let start = Date.now.addingTimeInterval(-117) // 60s rest + 42s allowance (8 reps) + 15s overtime
+        rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 60, allowanceSeconds: 42, allowanceReps: 8, at: start) }
+        await RestCommands.settle()
+        let pauseAt = Date.now
+        rest.receiveWatchEvents([WatchEvent(at: pauseAt, kind: .togglePause, exercise: "t1", restKey: "set:t1:0", paused: true)])
+        await RestCommands.settle()
+        XCTAssertNotNil(rest.session.current?.pausedAt)
+        XCTAssertTrue(pending.isEmpty, "Watch pause must not queue a pending workout write")
+        let pausedTimer = try XCTUnwrap(rest.session.current)
+        let pausedFace = RestFace(.init(timer: pausedTimer, banked: rest.session.banked, next: rest.next, phase: pausedTimer.phase(at: pauseAt)), isStale: false)
+        XCTAssertTrue(pausedFace.isPaused)
+        XCTAssertEqual(pausedFace.phase, .overtime)
+        XCTAssertEqual(pausedFace.status, "Paused")
+        XCTAssertEqual(rest.session.totalOvertime(at: pauseAt.addingTimeInterval(300)), pausedTimer.overtime(at: pauseAt), accuracy: 0.5)
+
+        // 3. Resume from phone Live Activity intent -> unpaused on phone.
+        _ = try await TogglePauseIntent().perform()
+        XCTAssertNil(rest.session.current?.pausedAt)
+
+        // 4. Pause from phone Live Activity intent, then resume from Watch -> unpaused cleanly.
+        _ = try await TogglePauseIntent().perform()
+        XCTAssertNotNil(rest.session.current?.pausedAt)
+        rest.receiveWatchEvents([WatchEvent(at: .now, kind: .togglePause, exercise: "t1", restKey: "set:t1:0", paused: false)])
+        await RestCommands.settle()
+        XCTAssertNil(rest.session.current?.pausedAt)
+        XCTAssertTrue(pending.isEmpty)
+
+        // 5. Pause from Watch, then log next set (8 reps -> 42s allowance) -> next rest starts unpaused and overage freezes at pausedAt.
+        let secondPause = Date.now
+        rest.receiveWatchEvents([WatchEvent(at: secondPause, kind: .togglePause, exercise: "t1", restKey: "set:t1:0", paused: true)])
+        await RestCommands.settle()
+        let frozenOver = rest.session.totalOvertime(at: secondPause)
+        let next = try XCTUnwrap(rest.next)
+        _ = try await LogSetIntent(next).perform()
+        XCTAssertNil(rest.session.current?.pausedAt, "Next set's rest must start unpaused")
+        XCTAssertEqual(rest.session.banked, frozenOver, accuracy: 1.0)
+    }
+
     func testShortcuts() async throws {
         let log = LogNextSetIntent()
         log.reps = 12
