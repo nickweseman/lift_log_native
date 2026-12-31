@@ -17,7 +17,8 @@ Branch: `mc/issue-21` (PR #27), rebased onto `master` @ `b69d059`
   - Combined `#16`'s paused-rest >12h expiry in `RestSession.dropIfAbandoned(at:)` with `#21`'s `@discardableResult -> Bool` return value so abandoned running, paused, and idle sessions set `sessionAbandoned` cleanly (including during `RestController.setWorkout`).
   - In `RestController.setWorkout`, preserves `#16`'s `reconcileWorkout` external-finish closure while deferring it while unconfirmed Watch `warmup`/`log` events remain pending so `resetSession(keepingStartedAt:)` can discard the prior session's start/overage and keep the new Watch start and running rest.
   - Discards expired saved session timers (>12h idle via `isSessionTimerAbandoned` / `sessionAbandonedAfter`, or dropped by Swift `dropIfAbandoned` via `sessionAbandoned`).
-  - When a cloud `pull()` replaces the session (e.g. after a PWA finish), `resetNativeSessionForNewCloudSession()` clears prior-session start/overage. If pending Watch `warmup`/`log` events (or a running warm-up/working rest) already started the new workout after the new cloud session date, passes `keepStartedAt` to `resetSession` so the old start/overage/undo are discarded while the new workout's earliest start and its running rest are preserved.
+  - When a cloud `pull()` replaces the session (e.g. after a PWA finish), `resetNativeSessionForNewCloudSession()` keeps a native start that is already at or after the new session date (and its overage). If the native start is from the old workout, it keeps the earliest new-session Watch `warmup`/`log` time, including warm-ups already applied without a pull (`liftlog-native:watch-starts`), and drops the old overage.
+  - When the native session is empty and no sets or warm-ups are logged, `discardClosedSessionTimer()` deletes leftover `state.session.timer` and does not restore it, so `#16`'s Stop-then-uncheck close cannot reopen the session on the next pull.
 - **Nullable / PWA safety (per owner comment `2026-12-31T16:18:09Z`):**
   - `web/upstream` is untouched; upstream `cleanState` / JSON save/load / export/import / mock `/api/sync` preserve `timer` untouched.
   - All readers route through `readSessionTimer()` (missing/invalid fields return `null`, never `0`). Absent, `null`, and partial `timer` objects render cleanly without fake zeros; PWA-only history renders identically to upstream.
@@ -26,10 +27,11 @@ Branch: `mc/issue-21` (PR #27), rebased onto `master` @ `b69d059`
 
 - Kept `AGENTS.md` untouched on this branch (handoff lives here in `docs/changes/issue-21.md`) to avoid merge conflicts with concurrent PRs.
 - Narrowed the existing `#15` sync-leak test assertion in `tests/native-ui.test.mjs` only to permit `state.session.timer.allowance`, while still verifying no rest targets, warm-ups, or local-only keys leak.
+- Applied Watch start times stay in local-only `liftlog-native:watch-starts` so a later pull can recover a first warm-up that was saved before the page pulled the new session. They are not written into synced workout data.
 
 ## Verification
 
-- Local: `npm test` (69 Node tests passing), `npm run web:build`, `git diff --check origin/master..HEAD`.
+- Local: `npm test` (71 Node tests passing), `npm run web:build`, `git diff --check origin/master..HEAD`.
 - CI: `Tests` (`web` + `core` Swift tests on Linux) and `IPA Build` + `IPA Inspection` (pending on latest push; see PR #27).
 
 ## Open / Unverified

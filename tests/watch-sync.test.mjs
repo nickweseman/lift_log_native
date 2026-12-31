@@ -312,3 +312,88 @@ test('after a PWA finish, a Watch set before pull clears old start and overage w
   assert.equal(saved2.timer.sessionSeconds, 2100);
   assert.equal(saved2.timer.overageSeconds, 0);
 });
+
+async function pwaFinishWithoutPull(app, historyId) {
+  const pwaFinished = structuredClone(app.cloud());
+  pwaFinished.history.unshift({
+    id: historyId,
+    date: '2026-12-31T16:00:00.000Z',
+    category: pwaFinished.category || 'Back',
+    sets: pwaFinished.session.sets,
+    orders: {},
+    notes: {},
+  });
+  pwaFinished.session = { date: '2026-12-31T16:00:00.000Z', sets: {}, notes: {}, orders: {} };
+  pwaFinished.category = null;
+  app.store.map.set('shared-workout-database', JSON.stringify(pwaFinished));
+}
+
+test('after a PWA finish, Watch warm-ups applied before the first set keep the first warm-up start', async () => {
+  // Probe A: PWA finish 16:00Z, native page has not pulled. Warm-ups apply without a pull, then the
+  // first Watch set pulls the new session. startedAt must stay at the first warm-up, not the set.
+  const app = await loadApp({ now: '2026-12-31T15:00:00.000Z' });
+  await app.upload();
+  await pwaFinishWithoutPull(app, 'pwa-finished-probe-a');
+
+  const wu1 = Date.parse('2026-12-31T17:55:00.000Z');
+  const wu2 = Date.parse('2026-12-31T17:57:00.000Z');
+  const setAt = Date.parse('2026-12-31T18:00:00.000Z');
+  app.run("setNow('2026-12-31T17:55:00.000Z')");
+  await watch(app, { id: 'wu-a-1', kind: 'warmup', exercise: 't1', set: 0, at: wu1 });
+  app.run("setNow('2026-12-31T17:57:00.000Z')");
+  await watch(app, { id: 'wu-a-2', kind: 'warmup', exercise: 't1', set: 1, at: wu2 });
+  assert.equal(app.json('native.sessionStartedAt'), wu1);
+
+  app.run("setNow('2026-12-31T18:00:00.000Z')");
+  await watch(app, log('set-a-1', 't1', 0, 8, { at: setAt, restSeconds: 150, allowanceSeconds: 42 }));
+  await app.upload();
+  assert.equal(app.json('native.sessionStartedAt'), wu1);
+  assert.equal(app.cloud().session.timer.startedAt, '2026-12-31T17:55:00Z');
+
+  app.run("setNow('2026-12-31T18:02:00.000Z'); nativeRun('stop')");
+  await settle();
+  app.run("setNow('2026-12-31T18:30:00.000Z'); finish()");
+  await settle();
+  await app.upload();
+  const saved = app.cloud().history[0];
+  assert.equal(saved.timer.startedAt, '2026-12-31T17:55:00Z');
+  assert.equal(saved.timer.finishedAt, '2026-12-31T18:30:00Z');
+  assert.equal(saved.timer.sessionSeconds, 2100);
+
+  // Same warm-up-then-set sequence when the native start still belongs to the old workout.
+  const app2 = await loadApp({ now: '2026-12-31T15:00:00.000Z' });
+  app2.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+  await settle();
+  app2.run("setNow('2026-12-31T15:03:52.000Z'); toggle('t1', 1)");
+  await settle();
+  await app2.upload();
+  assert.equal(app2.cloud().session.timer.startedAt, '2026-12-31T15:00:00Z');
+  assert.equal(app2.cloud().session.timer.overageSeconds, 40);
+  await pwaFinishWithoutPull(app2, 'pwa-finished-probe-a-old-start');
+
+  app2.run("setNow('2026-12-31T17:55:00.000Z')");
+  await watch(app2, { id: 'wu-a2-1', kind: 'warmup', exercise: 't1', set: 0, at: wu1 });
+  app2.run("setNow('2026-12-31T17:57:00.000Z')");
+  await watch(app2, { id: 'wu-a2-2', kind: 'warmup', exercise: 't1', set: 1, at: wu2 });
+  assert.equal(app2.json('native.sessionStartedAt'), Date.parse('2026-12-31T15:00:00.000Z'));
+
+  app2.run("setNow('2026-12-31T18:00:00.000Z')");
+  await watch(app2, log('set-a2-1', 't1', 0, 8, { at: setAt, restSeconds: 150, allowanceSeconds: 42 }));
+  await app2.upload();
+  assert.deepEqual(app2.calls('resetSession').at(-1), { keepStartedAt: wu1 });
+  assert.equal(app2.json('native.sessionStartedAt'), wu1);
+  assert.equal(app2.json('native.banked'), 0);
+  assert.equal(app2.cloud().session.timer.startedAt, '2026-12-31T17:55:00Z');
+  assert.equal(app2.cloud().session.timer.overageSeconds, 0);
+
+  app2.run("setNow('2026-12-31T18:02:00.000Z'); nativeRun('stop')");
+  await settle();
+  app2.run("setNow('2026-12-31T18:30:00.000Z'); finish()");
+  await settle();
+  await app2.upload();
+  const saved2 = app2.cloud().history[0];
+  assert.equal(saved2.timer.startedAt, '2026-12-31T17:55:00Z');
+  assert.equal(saved2.timer.finishedAt, '2026-12-31T18:30:00Z');
+  assert.equal(saved2.timer.sessionSeconds, 2100);
+  assert.equal(saved2.timer.overageSeconds, 0);
+});

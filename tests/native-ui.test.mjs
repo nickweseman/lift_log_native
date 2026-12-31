@@ -980,3 +980,57 @@ test('pulling a new session after a PWA finish clears native session start and o
   assert.equal(nextSaved.timer.sessionSeconds, 1800);
   assert.equal(nextSaved.timer.overageSeconds, 0);
 });
+
+async function closeEmptyNativeSession(app) {
+  // Preview does not run #16 reconcileWorkout. Empty the native session the way Swift does after
+  // Stop + unchecking the only set, then publish that closed state to the page without clearWhenEmpty.
+  await app.run('Capacitor.Plugins.LiftLogNative.resetSession()');
+  await settle();
+}
+
+test('empty closed session drops leftover timer and does not restore it on pull or the next workout', async () => {
+  // Probe B: set logged by mistake, Stop, uncheck. Native session closes with nothing logged.
+  const runProbe = async ({ pullBeforeNext }) => {
+    const app = await loadApp({ now: '2026-12-31T15:00:00.000Z' });
+    app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+    await settle();
+    await app.upload();
+    assert.equal(app.json('state.session.timer.startedAt'), '2026-12-31T15:00:00Z');
+
+    app.run("nativeRun('stop')");
+    await settle();
+    app.run("toggle('t1', 0)");
+    await settle();
+    await closeEmptyNativeSession(app);
+
+    assert.equal(app.json('native.sessionStartedAt'), null);
+    assert.equal(app.run('state.session.timer'), undefined);
+    assert.equal(
+      Object.values(app.json('state.session.sets') || {}).some((rows) => rows.some((r) => r.logged)),
+      false,
+    );
+
+    if (pullBeforeNext) {
+      const restoresBefore = app.calls('restoreSessionTimer').length;
+      await app.run('pull(true)');
+      await settle();
+      assert.equal(app.calls('restoreSessionTimer').length, restoresBefore);
+      assert.equal(app.json('native.sessionStartedAt'), null);
+      assert.equal(app.run('state.session.timer'), undefined);
+    }
+
+    app.run("setNow('2026-12-31T15:40:00.000Z'); setCat('Back'); openEx('t1'); toggle('t1', 0)");
+    await settle();
+    app.run("setNow('2026-12-31T16:10:00.000Z'); finish()");
+    await settle();
+    await app.upload();
+    const saved = app.cloud().history[0];
+    assert.equal(saved.timer.startedAt, '2026-12-31T15:40:00Z');
+    assert.equal(saved.timer.finishedAt, '2026-12-31T16:10:00Z');
+    assert.equal(saved.timer.sessionSeconds, 1800);
+    return app;
+  };
+
+  await runProbe({ pullBeforeNext: true });
+  await runProbe({ pullBeforeNext: false });
+});

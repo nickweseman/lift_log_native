@@ -17,6 +17,82 @@ let native = {
 let finishingSession = 0,
   pullingCloud = 0;
 
+const WATCH_STARTS_KEY = 'liftlog-native:watch-starts';
+
+function readAppliedWatchStarts() {
+  const saved = readNative(WATCH_STARTS_KEY);
+  return Array.isArray(saved.starts) ? saved.starts.filter((e) => e && typeof e.at === 'number') : [];
+}
+
+function writeAppliedWatchStarts(starts) {
+  writeNative(WATCH_STARTS_KEY, { starts });
+}
+
+function rememberAppliedWatchStarts(events) {
+  const starts = readAppliedWatchStarts();
+  for (const event of events || []) {
+    if (!event || typeof event.at !== 'number' || !Number.isFinite(event.at)) continue;
+    if (event.kind === 'warmup' || event.kind === 'log') {
+      if (!starts.some((s) => s.id === event.id)) {
+        starts.push({
+          id: event.id,
+          at: event.at,
+          kind: event.kind,
+          exercise: event.exercise,
+          set: event.set ?? null,
+        });
+      }
+    } else if (event.kind === 'undo' && event.undoes) {
+      const at = starts.findIndex((s) => s.id === event.undoes);
+      if (at >= 0) starts.splice(at, 1);
+    } else if (event.kind === 'undoWarmup') {
+      const at = starts.findIndex(
+        (s) => s.kind === 'warmup' && s.exercise === event.exercise && s.set === (event.set ?? null),
+      );
+      if (at >= 0) starts.splice(at, 1);
+    }
+  }
+  writeAppliedWatchStarts(starts);
+}
+
+function clearAppliedWatchStarts(beforeMs) {
+  if (beforeMs == null) {
+    writeAppliedWatchStarts([]);
+    return;
+  }
+  writeAppliedWatchStarts(readAppliedWatchStarts().filter((e) => e.at >= beforeMs));
+}
+
+function sessionHasLoggedWork() {
+  if (typeof state === 'undefined' || !state?.session) return false;
+  if (Object.values(state.session.sets || {}).some((rows) => (rows || []).some((row) => row?.logged))) {
+    return true;
+  }
+  if (typeof warmupPlan !== 'function' || !Array.isArray(state.exercises)) return false;
+  return state.exercises.some((exercise) => warmupPlan(exercise).some((step) => step.done));
+}
+
+function nativeSessionEmpty() {
+  const nativeStartedMs =
+    typeof native.sessionStartedAt === 'number' && Number.isFinite(native.sessionStartedAt)
+      ? native.sessionStartedAt
+      : null;
+  const nativeBanked = nonNegativeInt(native.banked);
+  return nativeStartedMs == null && !native.timer && (nativeBanked == null || nativeBanked === 0);
+}
+
+// #16 closes the native session when Stop is followed by unchecking the last set or warm-up.
+// That update arrives without clearWhenEmpty, so drop a leftover timer instead of restoring it.
+function discardClosedSessionTimer() {
+  if (typeof state === 'undefined' || !state?.session) return false;
+  if (!nativeSessionEmpty() || sessionHasLoggedWork()) return false;
+  if (state.session.timer !== undefined) {
+    delete state.session.timer;
+    persistSessionTimer(true);
+  }
+  return true;
+}
+
 function addBefore(html, marker, addition) {
   const at = html.indexOf(marker);
   if (at < 0) {
@@ -40,6 +116,7 @@ function persistSessionTimer(markDirty) {
 function syncSessionTimerFromNative({ markDirty = false, clearWhenEmpty = false } = {}) {
   if (typeof state === 'undefined' || !state?.session || finishingSession > 0 || pullingCloud > 0) return;
   if ((native.pending || []).length > 0) return; // wait until drainWatch pulls & applies pending events
+  if (discardClosedSessionTimer()) return;
   const rawExisting = readSessionTimer(state.session);
   const nativeStartedMs =
     typeof native.sessionStartedAt === 'number' && Number.isFinite(native.sessionStartedAt)
@@ -92,6 +169,7 @@ function syncSessionTimerFromNative({ markDirty = false, clearWhenEmpty = false 
 // Discards abandoned (>12h idle or dropped by Swift) timers so old workouts never bleed into a new day.
 function reconcileSessionTimer() {
   if (typeof state === 'undefined' || !state?.session || finishingSession > 0 || pullingCloud > 0) return;
+  if (discardClosedSessionTimer()) return;
   const saved = readSessionTimer(state.session);
   const nativeStartedMs =
     typeof native.sessionStartedAt === 'number' && Number.isFinite(native.sessionStartedAt)
@@ -123,8 +201,8 @@ function reconcileSessionTimer() {
   syncSessionTimerFromNative({ markDirty: !document.hidden && !needsPull });
 }
 
-// Finds the earliest timestamp of pending Watch `warmup`/`log` events (or an active warm-up/working rest)
-// that belong to the newly pulled session (timestamp >= newSessionMs), excluding events undone in pending.
+// Finds the earliest timestamp of Watch `warmup`/`log` events (pending or already applied) or an
+// active warm-up/working rest that belong to the newly pulled session (timestamp >= newSessionMs).
 function pendingNewSessionStartMs(newSessionMs) {
   const applied =
     typeof readNative === 'function' && typeof APPLIED_KEY !== 'undefined'
@@ -147,6 +225,9 @@ function pendingNewSessionStartMs(newSessionMs) {
       if (!undoneLater) starts.push(e.at);
     }
   }
+  for (const event of readAppliedWatchStarts()) {
+    if (event.at >= newSessionMs) starts.push(event.at);
+  }
   const timer = native.timer;
   if (
     timer &&
@@ -161,14 +242,23 @@ function pendingNewSessionStartMs(newSessionMs) {
 }
 
 // Clears stale native timer state when a cloud pull replaces the session with a new one (e.g. finished in PWA).
-// If pending Watch events (or a running warm-up/working rest) already started the new workout after the cloud
-// session date, clears the old session's start/overage while keeping the new workout's own start and rest.
+// If the native start is already at or after the new session date, it belongs to the new workout: keep it
+// and its overage. If the native start is from the old workout, keep the earliest new-session Watch start
+// (including warm-ups already applied without a pull) and drop the old overage.
 async function resetNativeSessionForNewCloudSession() {
   const newSessionMs = parseIsoMs(state.session?.date) ?? 0;
+  const nativeStartedMs =
+    typeof native.sessionStartedAt === 'number' && Number.isFinite(native.sessionStartedAt)
+      ? native.sessionStartedAt
+      : null;
+  clearAppliedWatchStarts(newSessionMs);
+  if (nativeStartedMs != null && nativeStartedMs >= newSessionMs) {
+    return;
+  }
   const keepStartedAt = pendingNewSessionStartMs(newSessionMs);
   const hadNativeSession =
     native.timer != null ||
-    (typeof native.sessionStartedAt === 'number' && Number.isFinite(native.sessionStartedAt)) ||
+    nativeStartedMs != null ||
     (nonNegativeInt(native.banked) ?? 0) > 0;
   const keptTimer =
     keepStartedAt != null &&
@@ -448,6 +538,7 @@ finish = function () {
   const syncTimer = applyFinalTimer(syncOverage, preNative.sessionStartedAt, preNative);
   if (syncTimer && page === 'history') render();
 
+  clearAppliedWatchStarts();
   finishingSession++;
   nativeRun('finishSession')
     .then((result) => {

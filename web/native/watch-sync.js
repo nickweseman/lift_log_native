@@ -169,6 +169,7 @@ async function drainWatch() {
     writeNative(APPLIED_KEY, Object.fromEntries(Object.entries(applied).slice(-APPLIED_KEPT)));
     const appliedIds = new Set(Object.keys(applied));
     native.pending = (native.pending || []).filter((event) => !appliedIds.has(event.id));
+    rememberAppliedWatchStarts(events);
     syncSessionTimerFromNative({
       markDirty: needsCloud,
       clearWhenEmpty: events.some((event) => event.kind === 'undo' || event.kind === 'undoWarmup'),
