@@ -5,7 +5,7 @@ import Security
 /// Server address and sync code, in the Keychain of this phone only.
 @MainActor
 enum Settings {
-    static let didChange = Notification.Name("LiftLogSettingsDidChange")
+    nonisolated static let didChange = Notification.Name("LiftLogSettingsDidChange")
 
     #if DEBUG
     static let allowLocalHTTP = true

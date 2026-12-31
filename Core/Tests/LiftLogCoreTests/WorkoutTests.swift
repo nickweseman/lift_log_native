@@ -132,3 +132,78 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
         #expect(ComplicationState.appGroup(bundleID: id) == "group.com.nickweseman.liftlog.TEAM123")
     }
 }
+
+@Test func finalWorkingSetStopsRestAndUndoRestoresPreviousRest() {
+    var s = sample()
+    s.apply(log("a", set: 0, at: t0))
+    #expect(s.rest.current?.key == "set:a:0")
+    s.apply(log("a", set: 1, at: at(100)))
+    #expect(s.rest.current?.key == "set:a:1")
+    // Final set (index 2 of 3) logged 25s into overtime of set 1's rest
+    let finalEvent = log("a", set: 2, at: at(275))
+    s.apply(finalEvent)
+    #expect(s.workout.exercises[0].loggedCount == 3)
+    #expect(s.rest.current == nil)
+    #expect(s.rest.banked == 25)
+    #expect(s.rest.totalOvertime(at: at(600)) == 25) // no overtime accrues between exercises
+    // Undoing the final set restores set 1's rest
+    s.apply(WatchEvent(at: at(280), kind: .undo, exercise: "a", set: 2, undoes: finalEvent.id))
+    #expect(s.workout.exercises[0].loggedCount == 2)
+    #expect(s.rest.current?.key == "set:a:1")
+    #expect(s.rest.banked == 0)
+}
+
+@Test func watchWarmupSequenceStartsWarmupTimersClaimsBodyPartAndWritesNoWorkingSets() {
+    let firstPlan: [Workout.WarmupStep] = [
+        .init(label: "10 reps @ 25%", seconds: 30),
+        .init(label: "5 reps @ 50%", seconds: 60),
+        .init(label: "3 reps @ 75%", seconds: 60),
+    ]
+    let rows = (0..<3).map { _ in Workout.SetRow(weight: "50 lb", reps: 8) }
+    var s = PhoneState(workout: Workout(category: "Back", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, bodyPart: "Back", warmups: firstPlan),
+        .init(id: "a2", name: "Pulldown", groups: ["Back"], restSeconds: 150, sets: rows, bodyPart: "Back", warmups: firstPlan),
+        .init(id: "b", name: "Curl", groups: ["Back"], restSeconds: 120, sets: rows, bodyPart: "Biceps", warmups: firstPlan),
+    ]))
+
+    s.apply(WatchEvent(at: t0, kind: .warmup, exercise: "a", set: 0))
+    #expect(s.workout.exercises[0].warmups.map(\.done) == [true, false, false])
+    #expect(s.workout.exercises[0].loggedCount == 0)
+    #expect(s.rest.current?.key == "warmup:a:0")
+    #expect(s.rest.current?.kind == .warmup)
+    #expect(s.rest.current?.endsAt == at(30))
+    // Same body-part sibling switches to 1x 60s warm-up; different body part keeps 3
+    #expect(s.workout.exercises[1].warmups.map(\.seconds) == [60])
+    #expect(s.workout.exercises[2].warmups.map(\.seconds) == [30, 60, 60])
+
+    s.apply(WatchEvent(at: at(45), kind: .warmup, exercise: "a", set: 1))
+    #expect(s.rest.current?.key == "warmup:a:1")
+    #expect(s.rest.current?.endsAt == at(105))
+    #expect(s.rest.banked == 0) // warm-up overtime never banks
+
+    // Undo warm-up 2 restores warm-up 1's rest
+    s.apply(WatchEvent(at: at(50), kind: .undoWarmup, exercise: "a", set: 1))
+    #expect(s.workout.exercises[0].warmups.map(\.done) == [true, false, false])
+    #expect(s.rest.current?.key == "warmup:a:0")
+
+    // Re-complete warm-ups 2 and 3, then log Set 1
+    s.apply(WatchEvent(at: at(55), kind: .warmup, exercise: "a", set: 1))
+    s.apply(WatchEvent(at: at(120), kind: .warmup, exercise: "a", set: 2))
+    #expect(s.workout.exercises[0].nextWarmupIndex == nil)
+    #expect(s.workout.exercises[0].loggedCount == 0)
+    #expect(s.rest.current?.endsAt == at(180))
+
+    s.apply(log("a", set: 0, reps: 10, at: at(200)))
+    #expect(s.workout.exercises[0].loggedCount == 1)
+    #expect(s.rest.current?.kind == .working)
+    #expect(s.rest.current?.endsAt == at(350))
+    #expect(s.rest.banked == 0)
+}
+
+@Test func legacyExercisePayloadWithoutWarmupsDecodesCleanly() throws {
+    let raw = #"{"id":"a","name":"Row","groups":["Back"],"restSeconds":150,"sets":[{"weight":"50 lb","reps":8,"logged":false}]}"#
+    let decoded = try JSONDecoder().decode(Workout.Exercise.self, from: Data(raw.utf8))
+    #expect(decoded.warmups.isEmpty)
+    #expect(decoded.bodyPart == nil)
+    #expect(decoded.nextWarmupIndex == nil)
+}

@@ -3,9 +3,12 @@ import AppIntents
 import LiftLogCore
 import SwiftUI
 
-/// How the flip at zero works without waking the app:
+/// How the flip at zero works:
 /// - `Text(date, style: .timer)` is drawn by the system: down to the date, then up from it.
-/// - the content goes stale exactly at zero, which makes the system redraw this view, now red.
+/// - `ContentState.isOvertime` flips from false -> true at zero when the app is awake (foreground or
+///   within its short background task window) or on the next wake, guaranteeing a distinct ContentState
+///   so ActivityKit re-renders in red. `staleDate` is also set to zero as a secondary hint for longer
+///   suspended rests, though iOS evaluates `staleDate` lazily.
 struct RestFace {
     let timer: RestTimer
     let banked: TimeInterval
@@ -16,7 +19,7 @@ struct RestFace {
         timer = state.timer
         banked = state.banked
         next = state.next
-        isOver = timer.isOver(at: .now) || (isStale && timer.pausedAt == nil)
+        isOver = state.isOvertime || timer.isOver(at: .now) || (isStale && timer.pausedAt == nil)
     }
 
     var isPaused: Bool { timer.pausedAt != nil }
@@ -28,6 +31,8 @@ struct RestFace {
             if let pausedAt = timer.pausedAt {
                 Text((isOver ? "+" : "")
                     + clockText(isOver ? timer.overtime(at: pausedAt) : timer.remaining(at: pausedAt).rounded(.up)))
+            } else if isOver {
+                Text("+\(timer.endsAt, style: .timer)")
             } else {
                 Text(timer.endsAt, style: .timer)
             }

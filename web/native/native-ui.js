@@ -34,20 +34,23 @@ async function nativeRun(method, options) {
 
 // ---- Rest bar ----
 
+let restWasOver = null;
+
 function drawRestBar() {
   const bar = $('restbar');
   if (!bar) return;
   document.body.classList[native.timer ? 'add' : 'remove']('resting');
   if (!native.timer) {
+    restWasOver = null;
     bar.innerHTML = '';
     return;
   }
   const t = native.timer,
     d = restDisplay(t, native.banked);
-  bar.innerHTML = `<div class="restbox ${d.over ? 'over' : ''}"><div class="restcopy"><span class="restlabel">${esc(t.label)}${t.kind === 'warmup' ? ' · warm-up' : ''}</span><strong class="resttime" id="restTime" role="timer">${d.text}</strong><span class="resttotal" id="restTotal">Session overtime ${d.total}</span></div><div class="restbtns"><button class="btn subtle small" onclick="nativeRun('togglePause')">${d.paused ? 'Resume' : 'Pause'}</button><button class="btn subtle small" onclick="nativeRun('extend')">+30s</button><button class="btn subtle small" onclick="nativeRun('stop')">Stop</button></div></div>`;
+  restWasOver = d.over;
+  bar.innerHTML = `<div class="restbox ${d.over ? 'over' : ''}"><div class="restcopy"><span class="restlabel">${esc(t.label)}${t.kind === 'warmup' ? ' · warm-up' : ''}</span><strong class="resttime" id="restTime" role="timer">${d.text}</strong><span class="resttotal" id="restTotal">Session overtime ${d.total}</span></div><div class="restbtns"><button class="btn subtle small" onclick="nativeRun('togglePause')">${d.paused ? 'Resume' : 'Pause'}</button><button class="btn subtle small" onclick="nativeRun('shorten')">-30s</button><button class="btn subtle small" onclick="nativeRun('extend')">+30s</button><button class="btn subtle small" onclick="nativeRun('stop')">Stop</button></div></div>`;
 }
 
-let restWasOver = null;
 function tickRestBar() {
   if (!native.timer || document.hidden) return;
   const d = restDisplay(native.timer, native.banked);
@@ -68,14 +71,19 @@ const webToggle = toggle;
 toggle = function (id, i) {
   const before = !!sets(id)[i]?.logged;
   webToggle(id, i);
-  const after = !!sets(id)[i]?.logged;
+  const rows = sets(id);
+  const after = !!rows[i]?.logged;
   if (before === after) return;
   noteLogged(id, i);
   const e = ex(id),
     key = `set:${id}:${i}`;
   if (after) {
     claimFirst(e);
-    nativeRun('startRest', { key, label: e.name, kind: 'working', seconds: restTarget(e) });
+    if (rows.some((r) => !r.logged)) {
+      nativeRun('startRest', { key, label: e.name, kind: 'working', seconds: restTarget(e) });
+    } else {
+      nativeRun('stopForFinalSet', { key });
+    }
   } else nativeRun('undoRest', { key });
 };
 
@@ -85,6 +93,7 @@ function toggleWarmup(id, i) {
     key = `warmup:${id}:${i}`;
   if (!step) return;
   setWarmup(e, i, !step.done);
+  publishWorkout();
   render();
   if (!step.done) nativeRun('startRest', { key, label: e.name, kind: 'warmup', seconds: step.seconds });
   else nativeRun('undoRest', { key });
@@ -116,6 +125,7 @@ function changeRest(id, direction) {
 
 function changePart(id, part) {
   setExercisePref(id, { part });
+  publishWorkout();
   render();
 }
 
@@ -176,7 +186,10 @@ function nativeStatusHtml() {
       : w.reachable
         ? 'Watch app open and connected'
         : 'Watch app installed, not open';
-  return `<div class="tiny">Watch</div><b>${watch}</b><div class="tiny" id="watchReceipt">${native.lastWatchEvent ? `Last tap received ${esc(new Date(native.lastWatchEvent).toLocaleTimeString())}` : 'Nothing received from the Watch yet'}${waiting ? ` · ${waiting} waiting to be saved` : ''}</div>${native.activityError ? `<p class="tiny sizewarn">Live Activity: ${esc(native.activityError)}</p>` : ''}`;
+  const bridgeWarn = nativePlugin
+    ? ''
+    : '<p class="tiny sizewarn" id="bridgeMissing">Native bridge unavailable — rest timer and Keychain sync require the iOS app.</p>';
+  return `${bridgeWarn}<div class="tiny">Watch</div><b>${watch}</b><div class="tiny" id="watchReceipt">${native.lastWatchEvent ? `Last tap received ${esc(new Date(native.lastWatchEvent).toLocaleTimeString())}` : 'Nothing received from the Watch yet'}${waiting ? ` · ${waiting} waiting to be saved` : ''}</div>${native.activityError ? `<p class="tiny sizewarn">Live Activity: ${esc(native.activityError)}</p>` : ''}`;
 }
 
 const webSettings = settings;
@@ -190,7 +203,7 @@ settings = function () {
       [120, '2 min'],
     ]
       .map(([s, label]) => `<button class="btn subtle" onclick="testRest(${s})">${label}</button>`)
-      .join('')}</div><p class="tiny">Tests log nothing and do not count toward session overtime.</p><div class="line"></div><div id="nativeStatus">${nativeStatusHtml()}</div></div><p class="tiny buildmark">Build ${esc(nativeBoot.build || 'dev')}</p>`
+      .join('')}</div><p class="tiny">Tests log nothing and do not count toward session overtime.</p><div class="line"></div><div id="nativeStatus">${nativeStatusHtml()}</div></div><p class="tiny buildmark">Lift Log Native · Build ${esc(nativeBoot.build || 'dev')}</p>`
   );
 };
 

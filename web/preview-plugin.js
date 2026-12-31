@@ -10,17 +10,24 @@
     calls: [],
     getState: async () => view(),
     startRest: async ({ key, label, kind, seconds }) => {
-      undo = { timer, banked };
+      undo = { timer, banked, stoppedKey: null };
       banked += over();
       timer = { key, label, kind, endsAt: Date.now() + seconds * 1000 };
       return done();
     },
+    stopForFinalSet: async ({ key }) => {
+      undo = { timer, banked, stoppedKey: key };
+      banked += over();
+      timer = null;
+      return done();
+    },
     undoRest: async ({ key }) => {
-      if (timer?.key === key && undo) ({ timer, banked } = undo);
+      if ((timer?.key === key || (!timer && undo?.stoppedKey === key)) && undo) ({ timer, banked } = undo);
       undo = null;
       return done();
     },
     togglePause: async () => {
+      if (!timer) return done();
       if (timer.pausedAt == null) timer.pausedAt = Date.now();
       else {
         timer.endsAt += Date.now() - timer.pausedAt;
@@ -28,7 +35,14 @@
       }
       return done();
     },
+    shorten: async () => {
+      if (!timer) return done();
+      const ref = timer.pausedAt ?? Date.now();
+      if (timer.endsAt > ref) timer.endsAt = Math.max(ref, timer.endsAt - 30000);
+      return done();
+    },
     extend: async () => {
+      if (!timer) return done();
       timer.endsAt = Math.max(timer.endsAt, timer.pausedAt ?? Date.now()) + 30000;
       return done();
     },

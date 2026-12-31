@@ -59,6 +59,12 @@ function workoutForWatch() {
       name: fullName(e),
       groups: groups(e),
       restSeconds: restTarget(e),
+      bodyPart: bodyPart(e),
+      warmups: warmupPlan(e).map((s) => ({
+        label: s.label,
+        seconds: s.seconds,
+        done: s.done === true,
+      })),
       sets: peekSets(e.id).map((r) => ({
         weight: weightText(e, r),
         reps: Math.round(Number(r.reps) || 0),
@@ -98,6 +104,23 @@ function applyWatchEvent(event, applied) {
     setCurrentExercise(e.id);
     return null;
   }
+  if (event.kind === 'warmup') {
+    const plan = warmupPlan(e);
+    const idx = event.set != null ? event.set : plan.findIndex((s) => !s.done);
+    if (idx < 0 || !plan[idx] || plan[idx].done) return null;
+    setWarmup(e, idx, true);
+    setCurrentExercise(e.id);
+    render();
+    return idx;
+  }
+  if (event.kind === 'undoWarmup') {
+    const plan = warmupPlan(e);
+    const idx = event.set;
+    if (idx == null || !plan[idx] || !plan[idx].done) return null;
+    setWarmup(e, idx, false);
+    render();
+    return idx;
+  }
   const rows = sets(e.id);
   let i;
   if (event.kind === 'undo') {
@@ -128,9 +151,10 @@ async function drainWatch() {
   if (draining || !waiting().length) return;
   draining = true;
   try {
-    // Saving uploads the whole database. Get the newest copy first, or a workout saved in the web app since
-    // this page last ran would be overwritten.
-    if ((!dirty || needsPull) && !(lastSyncAt && Date.now() - lastSyncAt < FRESH_MS)) {
+    // Saving working sets uploads the whole database. Get the newest copy first, or a workout saved in the
+    // web app since this page last ran would be overwritten. Local-only events (warmups/picks) need no pull.
+    const needsCloud = waiting().some((event) => event.kind === 'log' || event.kind === 'undo');
+    if (needsCloud && (!dirty || needsPull) && !(lastSyncAt && Date.now() - lastSyncAt < FRESH_MS)) {
       const before = lastSyncAt;
       await pull(true);
       // Offline in the background: leave the events with Swift until there is a connection or the app opens.

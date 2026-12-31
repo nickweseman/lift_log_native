@@ -33,3 +33,19 @@ test('a simulator is picked by OS version and exact name', () => {
 test('a missing OS version is an error, not another version', () => {
   assert.deepEqual(pick('iOS 27.3', 'iPhone 18 Pro'), { id: '', ok: false });
 });
+
+test('pair-test extracts the matching device pair UUID', () => {
+  const pairs = `== Device Pairs ==
+${id(7)} (active, disconnected)
+    Watch: Apple Watch Series 12 (46mm) (${id(4)}) (Shutdown)
+    Phone: iPhone 18 Pro Max (${id(1)}) (Shutdown)
+${id(8)} (active, disconnected)
+    Watch: Apple Watch Series 12 (46mm) (${id(5)}) (Shutdown)
+    Phone: iPhone 18 Pro Max (${id(2)}) (Shutdown)
+`;
+  const cmd = `awk -v w="${id(5)}" -v p="${id(2)}" '/^[^ ]/ && $1 ~ /-/{id=$1; hw=0; hp=0} index($0,w){hw=1} index($0,p){hp=1} hw && hp{print id; exit}'`;
+  const result = spawnSync(bash, ['-c', cmd], { cwd: ROOT, input: pairs, encoding: 'utf8' });
+  assert.equal(result.error, undefined);
+  assert.equal(result.status, 0);
+  assert.equal(result.stdout.trim(), id(8));
+});

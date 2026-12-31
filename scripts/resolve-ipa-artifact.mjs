@@ -1,9 +1,12 @@
 // Resolves which LiftLog-ipa (and optional LiftLog-phone-only) artifact the Linux IPA Inspection workflow should inspect.
 // For run-targeted triggers (workflow_run or workflow_dispatch with run_id), exits cleanly with found=false and a clear
 // skip_reason when the run exists but did not upload a non-expired LiftLog-ipa artifact (e.g. macOS ipa job cancelled/failed).
+// For repo-wide triggers (push, pull_request, blank workflow_dispatch), skips log-only LiftLog-ipa artifacts that do not
+// contain LiftLog.ipa (e.g. from earlier cancelled/failed builds) so inspection resolves the newest packaged IPA.
 import { execFileSync } from 'node:child_process';
 import { appendFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { readZip } from './ipa-parsers.mjs';
 
 const RUN_ID_RE = /^\d+$/;
 
@@ -93,6 +96,7 @@ export function resolveIpaArtifact({
   workflowRunConclusion = '',
   fetchRunArtifacts,
   fetchRepoArtifacts,
+  hasFullIpa = () => true,
 }) {
   const targetInputRunId = String(inputRunId || '').trim();
   const targetWorkflowRunId = String(workflowRunId || '').trim();
@@ -122,12 +126,23 @@ export function resolveIpaArtifact({
   }
 
   const fullArtifacts = fetchRepoArtifacts('LiftLog-ipa').filter((a) => !a.expired);
-  const picked =
-    fullArtifacts.find((a) => a.workflow_run?.head_sha === githubSha) ||
-    fullArtifacts.find((a) => a.workflow_run?.head_branch === 'master') ||
-    fullArtifacts[0];
+  const seen = new Set();
+  const candidates = [];
+  for (const group of [
+    fullArtifacts.filter((a) => githubSha && a.workflow_run?.head_sha === githubSha),
+    fullArtifacts.filter((a) => a.workflow_run?.head_branch === 'master'),
+    fullArtifacts,
+  ]) {
+    for (const artifact of group) {
+      if (seen.has(artifact.id)) continue;
+      seen.add(artifact.id);
+      candidates.push(artifact);
+    }
+  }
+
+  const picked = candidates.find((artifact) => hasFullIpa(artifact));
   if (!picked) {
-    throw new Error('No non-expired LiftLog-ipa artifact found in repository Actions history');
+    throw new Error('No non-expired LiftLog-ipa artifact containing LiftLog.ipa found in repository Actions history');
   }
 
   const runId = String(picked.workflow_run.id);
@@ -139,6 +154,20 @@ function ghApiJson(endpoint) {
   return JSON.parse(execFileSync('gh', ['api', endpoint], { encoding: 'utf8' }));
 }
 
+function artifactContainsFile(repo, artifact, fileName) {
+  try {
+    const zipBuf = execFileSync('gh', ['api', `repos/${repo}/actions/artifacts/${artifact.id}/zip`], {
+      maxBuffer: 128 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'pipe'],
+    });
+    return readZip(zipBuf).entries.has(fileName);
+  } catch (err) {
+    const msg = sanitizeOutputValue(err?.message || err);
+    console.error(`::warning::Skipping artifact ${artifact.id} (run ${artifact.workflow_run?.id ?? 'unknown'}): ${msg}`);
+    return false;
+  }
+}
+
 function runCli() {
   const repo = process.env.GITHUB_REPOSITORY;
   if (!repo) throw new Error('GITHUB_REPOSITORY is required');
@@ -146,7 +175,7 @@ function runCli() {
   const result = resolveIpaArtifact({
     repo,
     eventName: process.env.EVENT_NAME || process.env.GITHUB_EVENT_NAME || '',
-    githubSha: process.env.GITHUB_SHA || '',
+    githubSha: process.env.HEAD_SHA || process.env.GITHUB_SHA || '',
     inputRunId: process.env.INPUT_RUN_ID || '',
     workflowRunId: process.env.WORKFLOW_RUN_ID || '',
     workflowRunBranch: process.env.WORKFLOW_RUN_BRANCH || '',
@@ -154,7 +183,8 @@ function runCli() {
     workflowRunConclusion: process.env.WORKFLOW_RUN_CONCLUSION || '',
     fetchRunArtifacts: (runId) => ghApiJson(`repos/${repo}/actions/runs/${runId}/artifacts?per_page=100`).artifacts || [],
     fetchRepoArtifacts: (name) =>
-      ghApiJson(`repos/${repo}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=30`).artifacts || [],
+      ghApiJson(`repos/${repo}/actions/artifacts?name=${encodeURIComponent(name)}&per_page=100`).artifacts || [],
+    hasFullIpa: (artifact) => artifactContainsFile(repo, artifact, 'LiftLog.ipa'),
   });
 
   const formatted = formatGithubOutputs(result);

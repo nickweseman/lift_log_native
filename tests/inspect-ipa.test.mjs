@@ -232,9 +232,12 @@ function makeFixtureFiles({
       ...widgetPlist,
     })],
     [`${WIDGET}/LiftLogWidget`, buildMachO({ entitlementsXml: signed ? toXmlPlist({}) : null })],
-    [`${APP}/public/index.html`, '<!doctype html><html><body>Lift Log</body></html>'],
+    [`${APP}/public/index.html`, '<!doctype html><html><body><div id="restbar"></div><script src="native/native-pre.js"></script><script src="native/rest-rules.js"></script><script src="native/native-ui.js"></script><script src="native/watch-sync.js"></script></body></html>'],
+    [`${APP}/public/native/native-pre.js`, 'console.log("native-pre");'],
+    [`${APP}/public/native/rest-rules.js`, 'console.log("rest-rules");'],
     [`${APP}/public/native/native-ui.js`, 'console.log("native");'],
     [`${APP}/public/native/watch-sync.js`, 'console.log("watch-sync");'],
+    [`${APP}/public/native/native.css`, '#restbar{}'],
     [`${APP}/public/js/store.js`, 'console.log("store");'],
     [`${APP}/capacitor.config.json`, JSON.stringify({
       appId: 'com.nickweseman.liftlog',
@@ -514,6 +517,19 @@ test('scans text files and extra plists across every bundle (phone, widget, Watc
   }), (ipaPath) => {
     const res = inspectIpa(ipaPath, { expectedBuildSha: 'f381010' });
     assert.equal(res.passed, true, formatReport(res));
+  });
+});
+
+test('fails with named assertion when bundled index.html is missing native script tags or restbar', () => {
+  withTempIpa(makeFixtureFiles({
+    extraFiles: [[`${APP}/public/index.html`, '<!doctype html><html><body><script src="js/main.js"></script></body></html>']],
+  }), (ipaPath) => {
+    const res = inspectIpa(ipaPath, { expectedBuildSha: 'f381010' });
+    assert.equal(res.passed, false);
+    assert.ok(
+      res.failedNames.includes('bundled index.html loads native scripts and rest bar'),
+      `expected index.html native-wiring failure, got ${JSON.stringify(res.failedNames)}`,
+    );
   });
 });
 

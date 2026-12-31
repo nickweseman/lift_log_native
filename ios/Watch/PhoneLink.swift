@@ -1,5 +1,8 @@
 import Foundation
 import LiftLogCore
+#if DEBUG
+import os
+#endif
 import WatchConnectivity
 import WatchKit
 
@@ -17,6 +20,12 @@ final class PhoneLink: NSObject, ObservableObject {
     private var outbox: [WatchEvent] = []
     private let haptics = RestHaptics()
     private var isDemo = false
+    private var isActive = true
+    private var retryTask: Task<Void, Never>?
+    #if DEBUG
+    private let logger = Logger(subsystem: "com.nickweseman.liftlog", category: "watch")
+    var confirmedState: PhoneState { phone }
+    #endif
 
     private static let phoneKey = "phoneState", outboxKey = "outbox"
 
@@ -38,14 +47,32 @@ final class PhoneLink: NSObject, ObservableObject {
 
     func becameActive() {
         guard !isDemo else { return }
+        isActive = true
         haptics.update(state.rest, on: state.haptics)
-        if WCSession.default.activationState == .activated { sync() }
+        if WCSession.default.activationState == .activated {
+            receive(WCSession.default.receivedApplicationContext)
+            sync()
+        }
+    }
+
+    func willResignActive() {
+        isActive = false
+        retryTask?.cancel()
+        retryTask = nil
     }
 
     // MARK: Taps
 
     func log(_ exercise: Workout.Exercise, set: Int, reps: Int, repsL: Int?) {
         post(WatchEvent(at: .now, kind: .log, exercise: exercise.id, set: set, reps: reps, repsL: repsL), haptic: .success)
+    }
+
+    func warmup(_ exercise: Workout.Exercise, step: Int) {
+        post(WatchEvent(at: .now, kind: .warmup, exercise: exercise.id, set: step), haptic: .success)
+    }
+
+    func undoWarmup(_ exercise: Workout.Exercise, step: Int) {
+        post(WatchEvent(at: .now, kind: .undoWarmup, exercise: exercise.id, set: step), haptic: .click)
     }
 
     func undo(_ last: Workout.LoggedSet) {
@@ -68,14 +95,50 @@ final class PhoneLink: NSObject, ObservableObject {
 
     /// Sends every unconfirmed tap in order, or asks for the current state. Sending wakes the phone app.
     private func sync() {
+        guard WCSession.default.activationState == .activated else { return }
         let waiting = outbox
         var message: [String: Any] = [WatchMessage.requestKey: "state"]
         message[WatchMessage.eventsKey] = waiting.isEmpty ? nil : WatchMessage.encode(waiting)
+        #if DEBUG
+        logger.info("sync reachable=\(WCSession.default.isReachable) outbox=\(waiting.count) exercises=\(self.state.workout.exercises.count)")
+        #endif
         WCSession.default.sendMessage(message, replyHandler: { [weak self] reply in
             self?.receive(reply)
-        }, errorHandler: { [weak self] _ in
-            Task { @MainActor in self?.sendLater() }
+        }, errorHandler: { [weak self] error in
+            #if DEBUG
+            let errText = error.localizedDescription
+            #endif
+            Task { @MainActor in
+                #if DEBUG
+                self?.logger.info("sync failed: \(errText, privacy: .public)")
+                #endif
+                self?.handleSyncFailure()
+            }
         })
+    }
+
+    /// Falls back to queued delivery and schedules a retry while the app is open and still waiting for state or confirmation.
+    private func handleSyncFailure() {
+        if !outbox.isEmpty {
+            sendLater()
+        } else if state.workout.exercises.isEmpty, WCSession.default.outstandingUserInfoTransfers.isEmpty {
+            WCSession.default.transferUserInfo([WatchMessage.requestKey: "state"])
+        }
+        scheduleRetry()
+    }
+
+    private func scheduleRetry() {
+        guard isActive, retryTask == nil, state.workout.exercises.isEmpty || !outbox.isEmpty else { return }
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled, let self else { return }
+            self.retryTask = nil
+            guard self.isActive, !self.isDemo, self.state.workout.exercises.isEmpty || !self.outbox.isEmpty else { return }
+            if WCSession.default.activationState == .activated {
+                self.receive(WCSession.default.receivedApplicationContext)
+                self.sync()
+            }
+        }
     }
 
     /// The system keeps these and retries them, even if this app is closed. Repeats are harmless.
@@ -93,7 +156,19 @@ final class PhoneLink: NSObject, ObservableObject {
             phone = next
             outbox.removeAll { next.handled.contains($0.id) }
             if outbox.isEmpty { note = nil }
+            #if DEBUG
+            let cur = next.workout.currentExercise
+            let wuDone = cur?.completedWarmups ?? 0
+            let wuTotal = cur?.warmups.count ?? 0
+            logger.info("received exercises=\(next.workout.exercises.count) handled=\(next.handled.count) outbox=\(self.outbox.count) wu=\(wuDone)/\(wuTotal) logged=\(cur?.loggedCount ?? 0)")
+            #endif
             refresh()
+            if !phone.workout.exercises.isEmpty && outbox.isEmpty {
+                retryTask?.cancel()
+                retryTask = nil
+            } else {
+                scheduleRetry()
+            }
         }
     }
 
@@ -114,7 +189,16 @@ final class PhoneLink: NSObject, ObservableObject {
 extension PhoneLink: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
         receive(session.receivedApplicationContext)
-        Task { @MainActor in sync() }
+        #if DEBUG
+        let reachable = state == .activated && session.isReachable
+        let errText = error?.localizedDescription ?? "none"
+        #endif
+        Task { @MainActor in
+            #if DEBUG
+            logger.info("activated state=\(state.rawValue) reachable=\(reachable) err=\(errText, privacy: .public)")
+            #endif
+            sync()
+        }
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
@@ -124,4 +208,5 @@ extension PhoneLink: WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) { receive(context) }
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) { receive(message) }
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) { receive(userInfo) }
 }

@@ -25,7 +25,7 @@ export async function settle() {
   } while (busy || requests > 0);
 }
 
-export async function loadApp({ boot, data = sampleState(), storage = {}, now } = {}) {
+export async function loadApp({ boot, data = sampleState(), storage = {}, now, withPlugin = true } = {}) {
   const store = memoryStore({ 'shared-workout-database': JSON.stringify(data) });
   const values = new Map(Object.entries(storage));
   class FakeStorage {
@@ -63,8 +63,9 @@ export async function loadApp({ boot, data = sampleState(), storage = {}, now } 
   const context = vm.createContext(sandbox);
   if (now) vm.runInContext(`(() => { const R = Date; let t = new R('${now}').getTime(); globalThis.setNow = (s) => (t = new R(s).getTime());
     globalThis.Date = class extends R { constructor(...a) { a.length ? super(...a) : super(t); } static now() { return t; } }; })()`, context);
-  const html = nativeIndex(readFileSync(path.join(ROOT, 'web/upstream/index.html'), 'utf8'), { preview: true });
-  for (const [, src] of html.matchAll(/<script src="([^"]+)"><\/script>/g)) {
+  const html = nativeIndex(readFileSync(path.join(ROOT, 'web/upstream/index.html'), 'utf8'), { preview: withPlugin, buildSha: boot?.build || 'abc1234' });
+  for (const [, rawSrc] of html.matchAll(/<script src="([^"]+)"><\/script>/g)) {
+    const src = rawSrc.split('?')[0];
     const file = src === 'native/preview-plugin.js' ? 'web/preview-plugin.js'
       : src.startsWith('native/') ? 'web/' + src : 'web/upstream/' + src;
     vm.runInContext(readFileSync(path.join(ROOT, file), 'utf8'), context, { filename: file });
@@ -76,7 +77,7 @@ export async function loadApp({ boot, data = sampleState(), storage = {}, now } 
     json: (expr) => JSON.parse(run(`JSON.stringify(${expr})`) ?? 'null'),
     html: (id) => sandbox.document.getElementById(id).innerHTML,
     el: (id) => sandbox.document.getElementById(id),
-    calls: (name) => JSON.parse(JSON.stringify(sandbox.Capacitor.Plugins.LiftLogNative.calls.filter((c) => c[0] === name).map((c) => c[1] ?? null))),
+    calls: (name) => JSON.parse(JSON.stringify((sandbox.Capacitor?.Plugins?.LiftLogNative?.calls || []).filter((c) => c[0] === name).map((c) => c[1] ?? null))),
     cloud: () => JSON.parse(store.map.get('shared-workout-database')),
     async upload() { for (const fn of timers.splice(0)) fn?.(); await settle(); },
   };

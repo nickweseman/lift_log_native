@@ -1,5 +1,8 @@
 import Foundation
 import LiftLogCore
+#if DEBUG
+import os
+#endif
 import UIKit
 import WatchConnectivity
 
@@ -19,6 +22,9 @@ final class WatchLink: NSObject {
     private var lastSent: PhoneState?
     private(set) var lastFromWatch: Date?
     private var background = UIBackgroundTaskIdentifier.invalid
+    #if DEBUG
+    private let logger = Logger(subsystem: "com.nickweseman.liftlog", category: "phone")
+    #endif
 
     private static let journalKey = "watchJournal", workoutKey = "workout"
 
@@ -62,9 +68,29 @@ final class WatchLink: NSObject {
     func send(_ rest: RestSession) {
         let next = state(rest: rest)
         guard next != lastSent, let message = message(next), WCSession.isSupported(),
-              WCSession.default.activationState == .activated, WCSession.default.isWatchAppInstalled else { return }
-        lastSent = next
-        try? WCSession.default.updateApplicationContext(message)
+              WCSession.default.activationState == .activated, WCSession.default.isWatchAppInstalled else {
+            #if DEBUG
+            if next != lastSent {
+                let active = WCSession.isSupported() && WCSession.default.activationState == .activated
+                let paired = active && WCSession.default.isPaired
+                let installed = active && WCSession.default.isWatchAppInstalled
+                let reachable = active && WCSession.default.isReachable
+                logger.info("send skipped active=\(active) paired=\(paired) installed=\(installed) reachable=\(reachable) exercises=\(next.workout.exercises.count)")
+            }
+            #endif
+            return
+        }
+        do {
+            try WCSession.default.updateApplicationContext(message)
+            lastSent = next
+            #if DEBUG
+            logger.info("updateApplicationContext ok exercises=\(next.workout.exercises.count) reachable=\(WCSession.default.isReachable)")
+            #endif
+        } catch {
+            #if DEBUG
+            logger.info("updateApplicationContext failed: \(error.localizedDescription, privacy: .public)")
+            #endif
+        }
         if WCSession.default.isReachable { WCSession.default.sendMessage(message, replyHandler: nil, errorHandler: { _ in }) }
     }
 
@@ -123,15 +149,34 @@ final class WatchLink: NSObject {
 
     private func handle(_ message: ReceivedMessage) {
         let events = WatchMessage.decode([WatchEvent].self, from: message.values[WatchMessage.eventsKey]) ?? []
+        #if DEBUG
+        logger.info("handle watch msg hasReply=\(message.reply != nil) hasReq=\(message.values[WatchMessage.requestKey] != nil) events=\(events.count)")
+        #endif
         lastFromWatch = events.last?.at ?? lastFromWatch
         receive(events)
-        message.reply?(self.message(state(rest: currentRest())) ?? [:])
+        if let reply = message.reply {
+            reply(self.message(state(rest: currentRest())) ?? [:])
+        } else if !events.isEmpty || message.values[WatchMessage.requestKey] != nil {
+            resend()
+        }
     }
 }
 
 extension WatchLink: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, activationDidCompleteWith state: WCSessionActivationState, error: Error?) {
-        Task { @MainActor in resend() }
+        #if DEBUG
+        let active = state == .activated
+        let paired = active && session.isPaired
+        let installed = active && session.isWatchAppInstalled
+        let reachable = active && session.isReachable
+        let errText = error?.localizedDescription ?? "none"
+        #endif
+        Task { @MainActor in
+            #if DEBUG
+            logger.info("activated state=\(state.rawValue) paired=\(paired) installed=\(installed) reachable=\(reachable) err=\(errText, privacy: .public)")
+            #endif
+            resend()
+        }
     }
 
     nonisolated func sessionWatchStateDidChange(_ session: WCSession) { Task { @MainActor in resend() } }
@@ -142,6 +187,11 @@ extension WatchLink: WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
         let received = ReceivedMessage(values: message, reply: replyHandler)
+        Task { @MainActor in handle(received) }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        let received = ReceivedMessage(values: message, reply: nil)
         Task { @MainActor in handle(received) }
     }
 

@@ -17,15 +17,21 @@ is unchanged and stays the backup; both use the same workout data.
 
 ## Build
 
-There is no Mac: everything builds on GitHub Actions. `tests.yml` runs on Linux at every push; `ios.yml` runs on
-Mac runners when `master` changes, and can be started by hand (Actions → iOS → Run workflow).
+There is no Mac: everything builds on GitHub Actions. `tests.yml` and `ipa-inspect.yml` run on Linux;
+`ipa-build.yml` (`IPA Build`) runs the build-only `ipa` job on a single Mac runner on push/PR (or Actions → IPA
+Build → Run workflow) so simulator queues never block IPA delivery; `ios.yml` (`iOS Simulator Tests`) runs the
+simulator suites on demand (Actions → iOS Simulator Tests → Run workflow).
 
-- `web`: tests of the web additions and the sync contract
-- `core`: tests of the timer rules
-- `ipa`: builds and checks the unsigned apps. Artifacts: `LiftLog-ipa` (`LiftLog.ipa`, and the same without the
-  complication) and `LiftLog-phone-only` (no Watch app, built from `project.phone-only.yml`)
+- `web`: tests of the web additions and the sync contract (`tests.yml`)
+- `core`: tests of the timer rules (`tests.yml`)
+- `ipa`: builds and checks the unsigned apps (`ipa-build.yml`). Artifacts: `LiftLog-ipa` (`LiftLog.ipa`, and the
+  same without the complication) and `LiftLog-phone-only` (no Watch app, built from `project.phone-only.yml`)
+- `ipa-inspect`: Linux static inspection of the uploaded unsigned IPAs (`ipa-inspect.yml`, triggered automatically
+  after `IPA Build`)
 - `phone-simulator`: tests the buttons' intents, then drives the app against the test server; uploads screenshots
+  (`ios.yml`, manual dispatch)
 - `watch-simulator`: Watch screenshots, and phone and Watch working together in paired simulators
+  (`ios.yml`, manual dispatch)
 
 On any computer with Node 24: `npm install`, then `npm test`, or `npm run preview` to see the screens at
 http://127.0.0.1:8790 with a stand-in for the native parts.

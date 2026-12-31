@@ -138,3 +138,39 @@ test('a set for a deleted exercise is reported and does not block the next one',
   assert.deepEqual(loggedReps(app, 't1'), [8]);
   assert.deepEqual(app.json('native.pending'), []);
 });
+
+test('Watch receives warm-up plans and warm-up ticks sync to phone without writing working-set data', async () => {
+  const app = await loadApp();
+  const by = (id) => seen(app).exercises.find((e) => e.id === id);
+  assert.equal(by('t1').bodyPart, 'Back');
+  assert.deepEqual(by('t1').warmups.map((w) => [w.seconds, w.done]), [[30, false], [60, false], [60, false]]);
+  assert.deepEqual(by('t2').warmups.map((w) => [w.seconds, w.done]), [[30, false], [60, false], [60, false]]);
+
+  // Watch ticks warm-ups 1, 2, 3 in sequence on t1
+  await watch(app, { id: 'wu1', kind: 'warmup', exercise: 't1', set: 0, at: 1 });
+  assert.deepEqual(by('t1').warmups.map((w) => w.done), [true, false, false]);
+  assert.deepEqual(by('t2').warmups.map((w) => w.seconds), [60]); // second Back exercise now has 1x 60s
+  assert.deepEqual(by('t3').warmups.map((w) => w.seconds), [30, 60, 60]); // Biceps still has 3
+  assert.deepEqual(app.json('native.pending'), []);
+
+  await watch(app, { id: 'wu2', kind: 'warmup', exercise: 't1', set: 1, at: 2 }, { id: 'wu3', kind: 'warmup', exercise: 't1', set: 2, at: 3 });
+  assert.deepEqual(by('t1').warmups.map((w) => w.done), [true, true, true]);
+  assert.deepEqual(app.json("warmupPlan(ex('t1')).map((s) => s.done)"), [true, true, true]);
+
+  // Undo warm-up 3 from Watch unchecks it on phone
+  await watch(app, { id: 'wu-undo', kind: 'undoWarmup', exercise: 't1', set: 2, at: 4 });
+  assert.deepEqual(by('t1').warmups.map((w) => w.done), [true, true, false]);
+
+  // Re-tick warm-up 3 on phone: publishes updated warm-ups back to Watch
+  app.run("toggleWarmup('t1', 2)");
+  await settle();
+  assert.deepEqual(by('t1').warmups.map((w) => w.done), [true, true, true]);
+
+  // Zero working-set data was written to the cloud during warm-ups
+  assert.deepEqual(loggedReps(app, 't1'), []);
+  assert.ok(!JSON.stringify(app.cloud()).includes('warmup'));
+
+  // Now Watch logs Set 1 -> reaches backend
+  await watch(app, log('s1', 't1', 0, 10));
+  assert.deepEqual(loggedReps(app, 't1'), [10]);
+});

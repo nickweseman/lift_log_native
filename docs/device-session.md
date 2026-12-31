@@ -42,11 +42,11 @@ SideStore also takes one of the three app slots on the phone.
 
 | # | Do this | Expect | Criterion |
 | --- | --- | --- | --- |
-| 1 | Open Lift Log on the phone and on the Watch | Both open | A2 |
+| 1 | Open the **native** Lift Log app on the phone (look for the red-ringed stopwatch badge in the bottom-right of its icon) and open Lift Log on the Watch | Both open cleanly on first launch/reinstall without stale web UI; phone Settings shows **Server** at top, **Rest timer** at bottom, and `Lift Log Native · Build <sha>` | A2 |
 | 2 | Phone: Settings → enter the Lift Log address, **Save address**; enter the sync code, **Save code** | "Synced", and the usual workouts on Today | |
 | 3 | Look at the Watch | A list of exercises | |
-| 4 | Phone: Settings → Rest timer → **10s**, then go straight to the Home Screen and open another app | Countdown in the Dynamic Island | A3 |
-| 5 | Keep watching the island as it reaches zero | Turns red and counts up within 2 seconds | A5 |
+| 4 | Phone: Settings → Rest timer → **10s**, confirm **−30s** and **+30s** in the bottom rest bar, then go straight to the Home Screen and open another app | Countdown in the Dynamic Island | A3 |
+| 5 | Keep watching the island as it reaches zero | Turns red (`+0:01` / `OVERTIME`) at zero for the 10s test (note: for long >30s backgrounded rests without foregrounding, iOS evaluates `staleDate` lazily, so digits count up at zero and color updates when iOS refreshes or on wake); zero notification fires when allowed | A5 |
 | 6 | Lock the phone. Compare the Lock Screen and the Watch | Same time, within 2 seconds | A3, A4, C3 |
 | 7 | Keep using other apps until overtime passes 3:00, comparing with a clock | Still right | A6 |
 | 8 | Hold the island to expand it: pause, play, **+30s** | Freezes, continues, then counts down from 30 again | B4 |
@@ -59,8 +59,8 @@ Keep the web app closed on other devices during the workout: whichever saves las
 
 | # | Do this | Expect | Criterion |
 | --- | --- | --- | --- |
-| 11 | Phone: open the first exercise, check off a warm-up, then a set | Rest starts each time: 30s, then the exercise's own rest | B2, B3 |
-| 12 | Look at the Watch | Same exercise, that set counted, next set ready | C2 |
+| 11 | Phone: open the first exercise, check off a warm-up, then sets 1..final; try **-30s** on a running rest | Rest starts for warm-up (30s) and working sets (exercise target), **-30s** shortens countdown (clamps at 0, no-op in overtime), and checking the **final** set stops the timer with no rest between exercises | B2, B3 |
+| 12 | Look at the Watch on an exercise with warm-ups remaining | Watch shows warm-up boxes (`1`, `2`, `3`) and `WU 1/3 · 30s`; ticking warm-ups starts each warm-up timer, syncs to phone with no working sets logged, then advances to Set 1 | C2 |
 | 13 | Lock the phone and put it in a pocket. Watch: set the reps with − and +, tap **Log** | Watch moves to the next set and starts the rest; the Live Activity follows | C1, C3 |
 | 14 | Lower the wrist until the rest ends | A tap on the wrist at zero | |
 | 15 | Watch: tap the exercise name and pick another one; log a set | It logs there | |

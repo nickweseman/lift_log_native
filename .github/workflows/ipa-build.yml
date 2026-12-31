@@ -12,6 +12,7 @@ concurrency:
   cancel-in-progress: true
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
   ipa:
     runs-on: xcode-27
@@ -19,20 +20,21 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Generate the project
-        run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
+        run: BUILD_SHA="${HEAD_SHA::7}" npm ci && BUILD_SHA="${HEAD_SHA::7}" npm run web:build && brew install --quiet xcodegen && xcodegen
       - name: Build without signing
         timeout-minutes: 12
         run: |
           set -o pipefail
           xcodebuild archive -project LiftLog.xcodeproj -scheme LiftLog -destination 'generic/platform=iOS' \
-            -archivePath build/LiftLog.xcarchive CODE_SIGNING_ALLOWED=NO "BUILD_SHA=${GITHUB_SHA::7}" 2>&1 \
+            -archivePath build/LiftLog.xcarchive CODE_SIGNING_ALLOWED=NO "BUILD_SHA=${HEAD_SHA::7}" 2>&1 \
             | tee build/archive.log | grep -E 'error:|warning: .*\.swift|\*\* ' || { grep -B2 -A6 'error:' build/archive.log | head -80; exit 1; }
       - name: Package and inspect
         run: |
+          set -o pipefail
           mkdir -p build/ipa/Payload
           cp -R build/LiftLog.xcarchive/Products/Applications/LiftLog.app build/ipa/Payload/
           (cd build/ipa && zip -qry ../LiftLog.ipa Payload)
-          node scripts/inspect-ipa.mjs build/LiftLog.ipa "${GITHUB_SHA::7}" | tee build/ipa-report.txt
+          node scripts/inspect-ipa.mjs build/LiftLog.ipa "${HEAD_SHA::7}" | tee build/ipa-report.txt
           # Fallback in case the signing tool or the Watch rejects the complication
           rm -r build/ipa/Payload/LiftLog.app/Watch/LiftLogWatch.app/PlugIns
           (cd build/ipa && zip -qry ../LiftLog-no-complication.ipa Payload)
@@ -42,14 +44,14 @@ jobs:
           set -o pipefail
           xcodegen --spec project.phone-only.yml
           xcodebuild archive -project LiftLog.xcodeproj -scheme LiftLog -destination 'generic/platform=iOS' \
-            -archivePath build/phone-only.xcarchive CODE_SIGNING_ALLOWED=NO "BUILD_SHA=${GITHUB_SHA::7}" 2>&1 \
+            -archivePath build/phone-only.xcarchive CODE_SIGNING_ALLOWED=NO "BUILD_SHA=${HEAD_SHA::7}" 2>&1 \
             | tee build/phone-only.log | grep -E 'error:|\*\* '
           mkdir -p build/phone-only/Payload
           cp -R build/phone-only.xcarchive/Products/Applications/LiftLog.app build/phone-only/Payload/
           (cd build/phone-only && zip -qry ../LiftLog-phone-only.ipa Payload)
-          node scripts/inspect-ipa.mjs build/LiftLog-phone-only.ipa "${GITHUB_SHA::7}" --phone-only | tee build/phone-only-report.txt
+          node scripts/inspect-ipa.mjs build/LiftLog-phone-only.ipa "${HEAD_SHA::7}" --phone-only | tee build/phone-only-report.txt
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: (success() || failure()) && hashFiles('build/LiftLog-phone-only.ipa') != ''
         with:
           name: LiftLog-phone-only
           path: |
@@ -57,7 +59,7 @@ jobs:
             build/phone-only-report.txt
             build/phone-only.log
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: (success() || failure()) && hashFiles('build/LiftLog.ipa') != ''
         with:
           name: LiftLog-ipa
           path: |
@@ -65,3 +67,11 @@ jobs:
             build/LiftLog-no-complication.ipa
             build/ipa-report.txt
             build/archive.log
+      - uses: actions/upload-artifact@v7
+        if: failure() && (hashFiles('build/LiftLog.ipa') == '' || hashFiles('build/LiftLog-phone-only.ipa') == '')
+        with:
+          name: LiftLog-build-logs
+          if-no-files-found: ignore
+          path: |
+            build/archive.log
+            build/phone-only.log

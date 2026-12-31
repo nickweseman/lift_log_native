@@ -11,6 +11,15 @@ struct RestActivityAttributes: ActivityAttributes {
         var banked: TimeInterval
         /// What "Log set" would log; nil hides the logging buttons.
         var next: NextSet?
+        /// Explicit overtime flag so ActivityKit sees a distinct ContentState at zero and re-renders red.
+        var isOvertime: Bool = false
+
+        init(timer: RestTimer, banked: TimeInterval, next: NextSet?, isOvertime: Bool = false) {
+            self.timer = timer
+            self.banked = banked
+            self.next = next
+            self.isOvertime = isOvertime
+        }
     }
 }
 

@@ -1,5 +1,6 @@
 import Capacitor
 import SwiftUI
+import WebKit
 
 @main
 struct LiftLogApp: App {
@@ -24,7 +25,7 @@ final class AppDelegate: NSObject, UIApplicationDelegate {
     func application(_ application: UIApplication,
                      didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         #if DEBUG
-        if PageHost.isUITest, let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
+        if PageHost.resetUITestState, let id = Bundle.main.bundleIdentifier { UserDefaults.standard.removePersistentDomain(forName: id) }
         #endif
         RestController.shared.activate()
         return true
@@ -46,8 +47,9 @@ enum PageHost {
     }
 
     #if DEBUG
-    /// Run against the test server: every launch starts empty (see also addBootScript).
+    /// Run against the test server: every launch starts empty unless LIFTLOG_KEEP_STATE=1 (reinstall-over test).
     static let isUITest = ProcessInfo.processInfo.environment["LIFTLOG_TEST_SERVER"] != nil
+    static let resetUITestState = isUITest && ProcessInfo.processInfo.environment["LIFTLOG_KEEP_STATE"] != "1"
     /// Unit tests supply their own workout; the page would replace it.
     static let isUnitTest = ProcessInfo.processInfo.environment["LIFTLOG_UNIT_TEST"] == "1"
     #else
@@ -55,12 +57,59 @@ enum PageHost {
     #endif
 }
 
+/// Purges WKWebView asset/network caches on fresh install or reinstall-over when LiftLogBuild changes,
+/// while explicitly preserving localStorage, IndexedDB, and cookies (workouts, rest targets, warm-ups).
+@MainActor
+enum WebAssetCache {
+    static let lastBuildKey = "lastLoadedBuild"
+    static let cacheDataTypes: Set<String> = [
+        WKWebsiteDataTypeDiskCache,
+        WKWebsiteDataTypeMemoryCache,
+        WKWebsiteDataTypeOfflineWebApplicationCache,
+        WKWebsiteDataTypeFetchCache,
+        WKWebsiteDataTypeServiceWorkerRegistrations,
+    ]
+
+    nonisolated static var currentBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "LiftLogBuild") as? String ?? "dev"
+    }
+
+    static func needsPurge(currentBuild: String, defaults: UserDefaults = .standard) -> Bool {
+        defaults.string(forKey: lastBuildKey) != currentBuild
+    }
+
+    static func markLoaded(build: String, defaults: UserDefaults = .standard) {
+        defaults.set(build, forKey: lastBuildKey)
+    }
+}
+
 final class BridgeViewController: CAPBridgeViewController {
+    private var purgedForCurrentBuild = false
+
     override func capacitorDidLoad() {
         addBootScript()
         bridge?.registerPluginInstance(LiftLogPlugin())
         NotificationCenter.default.addObserver(forName: Settings.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.addBootScript() }
+        }
+        purgeAssetCacheIfNeeded()
+    }
+
+    private func purgeAssetCacheIfNeeded() {
+        let build = WebAssetCache.currentBuild
+        guard !purgedForCurrentBuild, WebAssetCache.needsPurge(currentBuild: build) else { return }
+        purgedForCurrentBuild = true
+        URLCache.shared.removeAllCachedResponses()
+        WKWebsiteDataStore.default().removeData(ofTypes: WebAssetCache.cacheDataTypes, modifiedSince: .distantPast) { [weak self] in
+            MainActor.assumeIsolated {
+                WebAssetCache.markLoaded(build: build)
+                guard let self, let webView = self.webView else { return }
+                if let url = self.bridge?.config.appStartServerURL {
+                    _ = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60))
+                } else {
+                    webView.reloadFromOrigin()
+                }
+            }
         }
     }
 
@@ -77,7 +126,7 @@ final class BridgeViewController: CAPBridgeViewController {
               let json = String(data: data, encoding: .utf8) else { return }
         var source = "window.__liftlogBoot = \(json);"
         #if DEBUG
-        if PageHost.isUITest { source += "localStorage.clear();" }
+        if PageHost.resetUITestState { source += "localStorage.clear();" }
         #endif
         webView?.configuration.userContentController.addUserScript(
             WKUserScript(source: source, injectionTime: .atDocumentStart, forMainFrameOnly: true)
