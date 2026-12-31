@@ -207,3 +207,47 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(decoded.bodyPart == nil)
     #expect(decoded.nextWarmupIndex == nil)
 }
+
+@Test func watchSessionStartTracksFirstWarmupOrFallbackWorkingSetAndSurvivesReconnect() throws {
+    let firstPlan: [Workout.WarmupStep] = [
+        .init(label: "10 reps @ 25%", seconds: 30),
+        .init(label: "5 reps @ 50%", seconds: 60),
+    ]
+    let rows = (0..<3).map { _ in Workout.SetRow(weight: "50 lb", reps: 8) }
+    var withWarmup = PhoneState(workout: Workout(category: "Back", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, bodyPart: "Back", warmups: firstPlan),
+        .init(id: "b", name: "Curl", groups: ["Back"], restSeconds: 120, sets: rows, bodyPart: "Biceps", warmups: firstPlan),
+    ]))
+
+    // First warm-up logged at t0 starts the session clock; later warm-up and working sets keep t0.
+    withWarmup.apply(WatchEvent(at: t0, kind: .warmup, exercise: "a", set: 0))
+    withWarmup.apply(WatchEvent(at: at(40), kind: .warmup, exercise: "a", set: 1))
+    withWarmup.apply(log("a", set: 0, reps: 10, at: at(120)))
+    withWarmup.apply(log("b", set: 0, reps: 12, at: at(320))) // 50s overtime banked
+    #expect(withWarmup.rest.sessionStartedAt == t0)
+    #expect(withWarmup.rest.banked == 50)
+
+    // Watch/Phone relaunch & WatchConnectivity round-trip restores exact timestamp.
+    let encoded = try #require(WatchMessage.encode(fitting: withWarmup))
+    let restored = try #require(WatchMessage.decode(PhoneState.self, from: encoded))
+    #expect(restored.rest.sessionStartedAt == t0)
+    #expect(restored.rest.sessionElapsed(at: at(2530)) == 2530)
+    #expect(clockText(restored.rest.sessionElapsed(at: at(2530)) ?? 0) == "42:10")
+    #expect(restored.rest.totalOvertime(at: at(460)) == 70)
+
+    // Fallback when no warm-up was logged: starts at first logged working set.
+    var noWarmup = sample()
+    noWarmup.apply(log("a", set: 0, reps: 8, at: at(200)))
+    noWarmup.apply(log("a", set: 1, reps: 8, at: at(360)))
+    #expect(noWarmup.rest.sessionStartedAt == at(200))
+    #expect(noWarmup.rest.sessionElapsed(at: at(500)) == 300)
+
+    // Late-delivered earlier Watch warm-up does not replace a newer phone rest, but preserves the earlier session start.
+    var lateArrival = PhoneState(workout: Workout(category: "Back", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, bodyPart: "Back", warmups: firstPlan),
+    ]))
+    lateArrival.rest.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150, at: at(100))
+    lateArrival.apply(WatchEvent(at: at(10), kind: .warmup, exercise: "a", set: 0))
+    #expect(lateArrival.rest.current?.key == "set:a:0")
+    #expect(lateArrival.rest.sessionStartedAt == at(10))
+}

@@ -252,3 +252,128 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(ServerAddress.normalize("http://127.0.0.1:8790", allowLocalHTTP: true) == "http://127.0.0.1:8790")
     #expect(ServerAddress.normalize("http://a.b", allowLocalHTTP: true) == nil)
 }
+
+@Test func sessionStartsAtFirstWarmupAndKeepsCountingThroughExercisesAndOvertime() {
+    var s = RestSession()
+    #expect(s.sessionStartedAt == nil)
+    #expect(s.sessionElapsed(at: t0) == nil)
+
+    // Timer test from Settings never starts the workout session.
+    s.start(key: "test", label: "Timer test", kind: .test, seconds: 10, at: at(-60))
+    #expect(s.sessionStartedAt == nil)
+    s.stop(at: at(-50))
+    #expect(s.sessionStartedAt == nil)
+
+    // First warm-up starts the session clock.
+    s.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30, at: t0)
+    #expect(s.sessionStartedAt == t0)
+    #expect(s.sessionElapsed(at: at(25)) == 25)
+
+    // Second warm-up and working sets do not reset sessionStartedAt.
+    s.start(key: "warmup:a:1", label: "Row", kind: .warmup, seconds: 60, at: at(45))
+    #expect(s.sessionStartedAt == t0)
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 120, at: at(120))
+    #expect(s.sessionStartedAt == t0)
+    #expect(s.sessionElapsed(at: at(270)) == 270)
+    #expect(s.totalOvertime(at: at(270)) == 30)
+
+    // Pausing rest freezes rest/overtime, while session elapsed keeps counting.
+    s.togglePause(at: at(270))
+    #expect(s.totalOvertime(at: at(330)) == 30)
+    #expect(s.sessionElapsed(at: at(330)) == 330)
+    s.togglePause(at: at(330))
+
+    // Extending (+30s) erases current overtime, while session elapsed keeps counting.
+    s.extend(at: at(340))
+    #expect(s.totalOvertime(at: at(340)) == 0)
+    #expect(s.sessionElapsed(at: at(340)) == 340)
+
+    // Final working set stops rest timer between exercises, keeps session clock running.
+    s.stopForFinalSet(key: "set:a:2", at: at(400))
+    #expect(s.current == nil)
+    #expect(s.sessionStartedAt == t0)
+    #expect(s.sessionElapsed(at: at(550)) == 550)
+
+    // Next exercise warm-up continues the same session elapsed clock.
+    s.start(key: "warmup:b:0", label: "Curl", kind: .warmup, seconds: 30, at: at(550))
+    #expect(s.sessionStartedAt == t0)
+    #expect(s.sessionElapsed(at: at(600)) == 600)
+
+    // Stopping rest manually preserves session start; finishing clears it.
+    s.stop(at: at(610))
+    #expect(s.sessionStartedAt == t0)
+    _ = s.finish()
+    #expect(s.sessionStartedAt == nil)
+    #expect(s.sessionElapsed(at: at(700)) == nil)
+}
+
+@Test func sessionFallsBackToFirstWorkingSetWhenNoWarmupLogged() {
+    var s = RestSession()
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150, at: at(100))
+    #expect(s.sessionStartedAt == at(100))
+    #expect(s.sessionElapsed(at: at(250)) == 150)
+
+    // A later warm-up on another exercise never moves session start forward.
+    s.start(key: "warmup:b:0", label: "Curl", kind: .warmup, seconds: 30, at: at(600))
+    #expect(s.sessionStartedAt == at(100))
+    #expect(s.sessionElapsed(at: at(650)) == 550)
+
+    // Single-set exercise starting directly with stopForFinalSet also sets session start.
+    var singleSet = RestSession()
+    singleSet.stopForFinalSet(key: "set:c:0", at: at(50))
+    #expect(singleSet.sessionStartedAt == at(50))
+    #expect(singleSet.sessionElapsed(at: at(110)) == 60)
+    singleSet.undoStart(key: "set:c:0")
+    #expect(singleSet.sessionStartedAt == nil)
+}
+
+@Test func undoFirstTapClearsSessionStartWhileLaterUndoPreservesIt() {
+    var s = RestSession()
+    s.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30, at: t0)
+    #expect(s.sessionStartedAt == t0)
+    s.undoStart(key: "warmup:a:0")
+    #expect(s.sessionStartedAt == nil)
+
+    s.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30, at: at(30))
+    s.start(key: "warmup:a:1", label: "Row", kind: .warmup, seconds: 60, at: at(70))
+    s.undoStart(key: "warmup:a:1")
+    #expect(s.sessionStartedAt == at(30))
+    #expect(s.sessionElapsed(at: at(100)) == 70)
+}
+
+@Test func sessionStartSurvivesRelaunchAndDecodesLegacyPayloads() throws {
+    var s = RestSession()
+    s.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30, at: t0)
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 120, at: at(120))
+    s.start(key: "set:a:1", label: "Row", kind: .working, seconds: 120, at: at(300)) // 60s banked
+
+    let data = try JSONEncoder().encode(s)
+    let relaunched = try JSONDecoder().decode(RestSession.self, from: data)
+    #expect(relaunched == s)
+    #expect(relaunched.sessionStartedAt == t0)
+    // 42m10s later (2530s), elapsed is derived from the stored timestamp.
+    #expect(relaunched.sessionElapsed(at: at(2530)) == 2530)
+    #expect(clockText(relaunched.sessionElapsed(at: at(2530)) ?? 0) == "42:10")
+    #expect(relaunched.banked == 60)
+
+    // Relaunch between exercises (current == nil after final set) also restores session elapsed.
+    var between = s
+    between.stopForFinalSet(key: "set:a:2", at: at(450))
+    let betweenReloaded = try JSONDecoder().decode(RestSession.self, from: JSONEncoder().encode(between))
+    #expect(betweenReloaded.current == nil)
+    #expect(betweenReloaded.sessionStartedAt == t0)
+    #expect(betweenReloaded.sessionElapsed(at: at(1800)) == 1800)
+
+    // Legacy persisted JSON without sessionStartedAt decodes cleanly.
+    let legacy = try JSONDecoder().decode(RestSession.self, from: Data(#"{"banked":45}"#.utf8))
+    #expect(legacy.banked == 45)
+    #expect(legacy.sessionStartedAt == nil)
+    #expect(legacy.sessionElapsed(at: at(100)) == nil)
+
+    // Idle session abandoned past 12h is cleared; <= 12h stays active.
+    var idle = betweenReloaded
+    idle.dropIfAbandoned(at: at(12 * 3600))
+    #expect(idle.sessionStartedAt == t0)
+    idle.dropIfAbandoned(at: at(12 * 3600 + 1))
+    #expect(idle == RestSession())
+}

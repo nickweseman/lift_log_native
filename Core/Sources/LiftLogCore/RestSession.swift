@@ -64,23 +64,44 @@ public struct RestSession: Codable, Hashable, Sendable {
     public private(set) var current: RestTimer?
     /// Overtime of finished rests this workout, in seconds.
     public private(set) var banked: TimeInterval = 0
+    /// When the session started: first logged warm-up timestamp, or first logged working set if no warm-up was logged.
+    public private(set) var sessionStartedAt: Date?
     private var undo: UndoPoint?
 
     private struct UndoPoint: Codable, Hashable, Sendable {
         var current: RestTimer?
         var banked: TimeInterval
+        var sessionStartedAt: Date? = nil
         /// Set when the final working set stopped the rest instead of starting a new one.
         var stoppedKey: String? = nil
     }
 
     public static let extendBy: TimeInterval = 30
     public static let abandonedAfter: TimeInterval = 4 * 3600
+    public static let sessionAbandonedAfter: TimeInterval = 12 * 3600
 
     public init() {}
 
     /// Session overtime including the running rest.
     public func totalOvertime(at now: Date) -> TimeInterval {
         banked + countedOvertime(at: now)
+    }
+
+    /// Elapsed session time since the first logged warm-up (or fallback first logged working set).
+    /// Keeps counting through rest, overtime, pauses, and exercise changes.
+    public func sessionElapsed(at now: Date) -> TimeInterval? {
+        guard let sessionStartedAt else { return nil }
+        return max(0, now.timeIntervalSince(sessionStartedAt))
+    }
+
+    /// Records the earliest logged warm-up or working-set timestamp for the session.
+    /// Never moves the session start forward once set.
+    public mutating func recordSessionStart(at now: Date) {
+        if let existing = sessionStartedAt {
+            if now < existing { sessionStartedAt = now }
+        } else {
+            sessionStartedAt = now
+        }
     }
 
     private func countedOvertime(at now: Date) -> TimeInterval {
@@ -90,16 +111,20 @@ public struct RestSession: Codable, Hashable, Sendable {
 
     /// Starting a rest ends the one before it and adds that one's overtime to the total.
     public mutating func start(key: String, label: String, kind: RestKind, seconds: TimeInterval, at now: Date) {
-        undo = UndoPoint(current: current, banked: banked)
+        undo = UndoPoint(current: current, banked: banked, sessionStartedAt: sessionStartedAt)
         banked += countedOvertime(at: now)
+        if kind == .warmup || kind == .working {
+            recordSessionStart(at: now)
+        }
         current = RestTimer(key: key, label: label, kind: kind, startedAt: now, endsAt: now.addingTimeInterval(seconds))
     }
 
     /// Final working set of an exercise: banks any overtime from the previous rest and stops timing
     /// (no rest runs between exercises). Unchecking that set restores the rest that was running before it.
     public mutating func stopForFinalSet(key: String, at now: Date) {
-        undo = UndoPoint(current: current, banked: banked, stoppedKey: key)
+        undo = UndoPoint(current: current, banked: banked, sessionStartedAt: sessionStartedAt, stoppedKey: key)
         banked += countedOvertime(at: now)
+        recordSessionStart(at: now)
         current = nil
     }
 
@@ -107,8 +132,13 @@ public struct RestSession: Codable, Hashable, Sendable {
     /// Does nothing if that set's rest is no longer the running one (or the final set that just stopped it).
     public mutating func undoStart(key: String) {
         guard current?.key == key || (current == nil && undo?.stoppedKey == key) else { return }
-        current = undo?.current
-        banked = undo?.banked ?? banked
+        if let undo {
+            current = undo.current
+            banked = undo.banked
+            sessionStartedAt = undo.sessionStartedAt
+        } else {
+            current = nil
+        }
         undo = nil
     }
 
@@ -156,9 +186,13 @@ public struct RestSession: Codable, Hashable, Sendable {
 
     /// Clears a rest forgotten long ago (left the gym without finishing), so it cannot count for hours.
     public mutating func dropIfAbandoned(at now: Date) {
-        guard let current, current.pausedAt == nil,
-              now.timeIntervalSince(current.endsAt) > Self.abandonedAfter else { return }
-        self = RestSession()
+        if let current {
+            guard current.pausedAt == nil,
+                  now.timeIntervalSince(current.endsAt) > Self.abandonedAfter else { return }
+            self = RestSession()
+        } else if let sessionStartedAt, now.timeIntervalSince(sessionStartedAt) > Self.sessionAbandonedAfter {
+            self = RestSession()
+        }
     }
 
     /// Next moment worth a haptic: zero, then each full overtime minute.

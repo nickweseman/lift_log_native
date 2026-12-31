@@ -205,13 +205,22 @@ public struct PhoneState: Codable, Hashable, Sendable {
         switch workout.apply(event) {
         case let .logged(key, label, seconds):
             // Counted from the tap, not from delivery. A late one never replaces a newer rest.
-            if let running = rest.current, running.startedAt > event.at { return }
+            if let running = rest.current, running.startedAt > event.at {
+                rest.recordSessionStart(at: event.at)
+                return
+            }
             rest.start(key: key, label: label, kind: .working, seconds: seconds, at: event.at)
         case let .loggedFinal(key):
-            if let running = rest.current, running.startedAt > event.at { return }
+            if let running = rest.current, running.startedAt > event.at {
+                rest.recordSessionStart(at: event.at)
+                return
+            }
             rest.stopForFinalSet(key: key, at: event.at)
         case let .warmedUp(key, label, seconds):
-            if let running = rest.current, running.startedAt > event.at { return }
+            if let running = rest.current, running.startedAt > event.at {
+                rest.recordSessionStart(at: event.at)
+                return
+            }
             rest.start(key: key, label: label, kind: .warmup, seconds: seconds, at: event.at)
         case let .undone(key): rest.undoStart(key: key)
         case .picked, nil: break

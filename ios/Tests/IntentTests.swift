@@ -140,6 +140,7 @@ final class IntentTests: XCTestCase {
         XCTAssertEqual(decoded.workout.currentExercise?.warmups, warmups)
         XCTAssertEqual(decoded.rest.current?.label, "Test row")
         XCTAssertEqual(decoded.rest.current?.kind, .working)
+        XCTAssertEqual(decoded.rest.sessionStartedAt, start)
         XCTAssertEqual(try XCTUnwrap(decoded.rest.current).remaining(at: start), 150, accuracy: 0.5)
     }
 
