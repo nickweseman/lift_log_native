@@ -290,11 +290,23 @@ final class IntentTests: XCTestCase {
         let next = NextSet(exercise: "t1", name: "Test row", set: 2, weight: "135 lb", reps: 8)
         func state(_ left: TimeInterval, _ label: String, paused: Bool = false, next: NextSet?) -> RestFace {
             let start = Date.now
-            return RestFace(.init(timer: RestTimer(key: "k", label: label, kind: .working, startedAt: start, endsAt: start.addingTimeInterval(left),
-                                                   pausedAt: paused ? start : nil), banked: 65, next: next), isStale: false)
+            let startedAt = left >= 0 ? start : start.addingTimeInterval(left - 120)
+            return RestFace(.init(timer: RestTimer(key: "k", label: label, kind: .working, startedAt: startedAt, endsAt: start.addingTimeInterval(left),
+                                                   pausedAt: paused ? start : nil), banked: 65, next: next, isOvertime: left <= 0), isStale: false)
         }
-        let faces = [state(95, "Test row", next: next), state(-42, "Test row", next: next),
+        let faces = [state(95, "Test row", next: next), state(42, "Chest press", next: next),
+                     state(-42, "Chest press", next: next), state(-75, "Chest press", next: next),
                      state(95, "Incline press · Hammer Strength", paused: true, next: next), state(10, "Timer test", next: nil)]
+        for face in faces {
+            let countdown = face.timer.watchTimerInterval(isOver: false)
+            let overtime = face.timer.watchTimerInterval(isOver: true)
+            XCTAssertLessThanOrEqual(countdown.lowerBound, countdown.upperBound)
+            XCTAssertLessThanOrEqual(overtime.lowerBound, overtime.upperBound)
+            XCTAssertEqual(countdown.upperBound, face.timer.endsAt)
+            XCTAssertEqual(overtime.lowerBound, face.timer.endsAt)
+            XCTAssertEqual(countdown.upperBound, overtime.lowerBound)
+            XCTAssertEqual(overtime.upperBound.timeIntervalSince(face.timer.endsAt), RestSession.abandonedAfter, accuracy: 0.5)
+        }
         for (name, size) in [("40mm", CGSize(width: 152, height: 69.5)), ("44mm", CGSize(width: 173, height: 76.5))] {
             let gallery = VStack(spacing: 10) {
                 ForEach(faces.indices, id: \.self) { i in
