@@ -261,21 +261,32 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(RestSession.ActivityRelevance.activeSession == 100)
     #expect(RestSession.ActivityRelevance.activeSession > RestSession.ActivityRelevance.closed)
 
-    // Active countdown, overtime, and paused across working, warm-up, and test rests all hold max (100)
+    // Active countdown, allowance, overtime, and paused across working, warm-up, and test rests all hold max (100)
     for kind in [RestKind.working, .warmup, .test] {
-        var r = resting(60, kind: kind)
+        var r = RestSession()
+        r.start(key: "set:a:0", label: "Row", kind: kind, seconds: 60, allowanceSeconds: 38, allowanceReps: 7, at: t0)
         #expect(r.hasOpenSession == (kind != .test))
         #expect(r.current!.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
         #expect(r.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
 
-        // Paused still holds max (100) — never drops below maximum during an active session
-        r.togglePause(at: at(30))
+        if kind != .test {
+            // Inside set-time allowance window (t = 75, between endsAt=60 and overtimeStartsAt=98): score stays 100
+            #expect(r.current!.phase(at: at(75)) == .allowance)
+            #expect(r.current!.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+            #expect(r.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+        }
+
+        // Paused during allowance (or resting for test) still holds max (100)
+        r.togglePause(at: at(75))
+        if kind != .test {
+            #expect(r.current!.phase(at: at(500)) == .allowance)
+        }
         #expect(r.current!.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
         #expect(r.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
 
-        // Resumed and past zero (overtime) still holds max (100)
+        // Resumed and past target + allowance (overtime) still holds max (100)
         r.togglePause(at: at(500))
-        #expect(r.current!.isOver(at: at(530)))
+        #expect(r.current!.isOver(at: at(550)))
         #expect(r.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
 
         // +30s and -30s keep max (100)
@@ -325,11 +336,15 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(!s.hasOpenSession)
     #expect(s.activityRelevanceScore == RestSession.ActivityRelevance.closed)
 
-    // Abandoned running rest (>4h past endsAt) drops back to closed (0)
-    s = resting(60)
-    s.dropIfAbandoned(at: at(61 + 4 * 3600))
-    #expect(!s.hasOpenSession)
-    #expect(s.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+    // Abandoned running rest measures 4h from overtimeStartsAt (endsAt + allowanceSeconds), not endsAt
+    var withAllowance = RestSession()
+    withAllowance.start(key: "set:a:0", label: "Row", kind: .working, seconds: 60, allowanceSeconds: 38, allowanceReps: 7, at: t0)
+    withAllowance.dropIfAbandoned(at: at(60 + 38 + 4 * 3600))
+    #expect(withAllowance.hasOpenSession)
+    #expect(withAllowance.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+    withAllowance.dropIfAbandoned(at: at(61 + 38 + 4 * 3600))
+    #expect(!withAllowance.hasOpenSession)
+    #expect(withAllowance.activityRelevanceScore == RestSession.ActivityRelevance.closed)
 
     // Abandoned paused rest (>12h past pausedAt) drops back to closed (0); <=12h stays open
     var paused = resting(60)
