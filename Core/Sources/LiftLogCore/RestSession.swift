@@ -44,9 +44,13 @@ public struct RestTimer: Codable, Hashable, Sendable {
     /// Closed date range for watchOS `Text(timerInterval:pauseTime:countsDown:showsHours:)` surfaces
     /// (Smart Stack Live Activity and Watch complication).
     ///
-    /// Unlike `Text(_:style: .timer)` — which watchOS degrades to localized prose ("<1 minute",
-    /// "1 minute") when Smart Stack / Always-On reduces update cadence — `timerInterval` stays
-    /// locked to digital `m:ss` formatting in both resting and overtime states.
+    /// - `isOver == false`: `min(startedAt, endsAt)...endsAt` (countdown to zero).
+    /// - `isOver == true`: `endsAt...(endsAt + RestSession.abandonedAfter)` (count-up from zero).
+    ///
+    /// The two ranges meet at `endsAt` with no gap, so a Smart Stack resting view that renders both can
+    /// continue counting overtime from zero via the system clock even when the phone app is suspended.
+    /// Replacing legacy `Text(_:style: .timer)` is expected to avoid watchOS relative-prose fallbacks
+    /// ("<1 min...", "1 minute"), subject to confirmation on physical hardware.
     public func watchTimerInterval(isOver: Bool) -> ClosedRange<Date> {
         if isOver {
             return endsAt...endsAt.addingTimeInterval(RestSession.abandonedAfter)

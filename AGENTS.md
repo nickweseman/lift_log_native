@@ -17,24 +17,30 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 - Issue #13 fix (branch `mc/issue-13`):
   - **Watch Smart Stack & complication exact `m:ss` timer:** Nick reported on 2026-12-31 that the Watch Smart Stack
     Live Activity widget (`SmartStackRest`) usually showed `"<1 min..."` (truncated `"<1 minute"`) or `"1 minute"` in
-    both resting and pink overtime states, only occasionally showing exact `m:ss` (e.g. `1:22`). Root cause:
-    `SmartStackRest` and `ComplicationEntry.time` used legacy `Text(date, style: .timer)`, which watchOS degrades to
-    localized minute-approximation prose when Smart Stack / Always-On reduces update cadence (especially on non-1Hz
-    LTPO displays like Watch SE 3).
+    both resting and pink overtime states, only occasionally showing exact `m:ss` (e.g. `1:22`). Previously,
+    `SmartStackRest` and `ComplicationEntry.time` used legacy `Text(date, style: .timer)`.
   - Added `RestTimer.watchTimerInterval(isOver:)` in `Core/Sources/LiftLogCore/RestSession.swift` and `RestFace.watchTime`
-    in `ios/Shared/RestViews.swift` using `Text(timerInterval:pauseTime:countsDown:showsHours:)` (`showsHours: false`,
-    `countsDown: true` when resting, `+\(timerInterval: ..., countsDown: false)` in overtime, `clockText(...)` when
-    paused) for `SmartStackRest`, and applied the same `timerInterval` formatting (plus `+` in overtime) to
+    in `ios/Shared/RestViews.swift` using `Text(timerInterval:pauseTime:countsDown:showsHours:)` (`showsHours: false`)
+    for `SmartStackRest`, and applied the same `timerInterval` formatting (plus `+` in overtime) to
     `ComplicationEntry.time` in `ios/WatchShared/Complication.swift`. `SetLogger.RestLine` already uses
     `TimelineView` + `clockText(...)`.
+  - **Suspended zero-crossing overtime continuity:** Because bounded `Text(timerInterval:countsDown: true)` stops at
+    `0:00` at `endsAt`, `RestFace.watchTime` renders both the countdown (`startedAt...endsAt`) and a compact
+    system-driven overtime count-up (`+\(timerInterval: endsAt...endsAt+4h, countsDown: false)`) in the resting
+    Smart Stack state. If the phone app is suspended past iOS's ~25–30s background task grant and `staleDate` has not
+    re-rendered the card into the red `isOver` layout yet, the overtime line automatically ticks `+0:01`, `+0:02`, ...
+    from zero without waking the app; once re-rendered (`isOver == true`), the card shows a single large pink `+m:ss`.
+    The complication already has a WidgetKit timeline entry at `endsAt`.
   - Phone Lock Screen and Dynamic Island keep `RestFace.time` (`Text(date, style: .timer)`) unchanged, and Smart Stack
     controls (`−` / `✓reps` / `+` / `pause` / `+30`) are unchanged.
-  - Platform limits (documented honestly): (a) When wrist is down in Always-On / reduced-luminance mode on Watch SE 3
-    (LTPO, not 1Hz LTPO3), watchOS throttles second-by-second redraws to save battery; `timerInterval` stays in digital
-    `m:ss` shape (e.g. dimmed/minute cadence) rather than relative prose and ticks at 1s when raised/active. (b) For
-    long rests suspended past the ~25–30s background task grant, the countdown holds at `0:00` until ActivityKit
-    evaluates `staleDate` (or the app wakes), then flips to pink `+m:ss` anchored at `endsAt`. Real-device on-wrist
-    pixel check remains UNVERIFIED until Nick reinstalls via WatchBridge.
+  - Platform limits & unverified assumptions: (a) Documented — Watch SE 3 has an LTPO OLED display (not 1Hz LTPO3);
+    in Always-On / reduced-luminance mode, watchOS throttles second-by-second redraws. (b) Documented — Live Activities
+    do not support `TimelineView`, so while suspended past the ~25–30s background grant (until `staleDate` fires or the
+    app wakes), the Smart Stack card background stays dark and the 4th button stays Pause while the embedded `+m:ss`
+    overtime line counts up. (c) Expected / UNVERIFIED on device — switching from `style: .timer` to `timerInterval` is
+    expected to prevent watchOS relative-prose fallbacks (`"<1 min..."`, `"1 minute"`), but Apple does not explicitly
+    guarantee Smart Stack Always-On rendering for `timerInterval`; real-device on-wrist verification on Watch SE 3
+    via WatchBridge is required after install.
 - Tests: 52 Node (`npm test`: 29 web, 3 simulator script, 13 IPA inspection, 7 artifact resolution), 40 shared rules
   (`Core`), 12 intent tests and 6 UI tests (4 main + 2 reinstall-over) in the iPhone simulator, one paired-simulator
   phone+Watch script.
@@ -84,9 +90,11 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
   `RestController` owns the one instance and sends each change to the Live Activity, the Watch and the page.
 - **Flip at zero.** On phone Lock Screen and Dynamic Island, `Text(date, style: .timer)` counts down and then up by
   itself. On Watch Smart Stack (`SmartStackRest`) and Watch complication (`ComplicationEntry`), `RestTimer.watchTimerInterval(isOver:)`
-  drives `Text(timerInterval:pauseTime:countsDown:showsHours:)` (`showsHours: false`, `countsDown: true` while resting,
-  `+\(timerInterval: ..., countsDown: false)` in overtime) so watchOS stays in digital `m:ss` / `+m:ss` format instead
-  of degrading to `"<1 minute"` / `"1 minute"`. `ContentState.isOvertime` flips from `false` to `true` at zero via
+  drives `Text(timerInterval:pauseTime:countsDown:showsHours:)` (`showsHours: false`, expected to stay in digital `m:ss`
+  format rather than `"<1 minute"` / `"1 minute"`, to be confirmed on wrist). In the resting Smart Stack state, both the
+  countdown (`startedAt...endsAt`) and a compact overtime count-up (`endsAt...endsAt+4h`) are rendered so exact `+m:ss`
+  overtime ticks from zero onward even when suspended past the background grant; the complication transitions at zero
+  via its WidgetKit timeline entry at `endsAt`. `ContentState.isOvertime` flips from `false` to `true` at zero via
   `RestController`'s zero timer (kept alive across zero for short rests within iOS's ~25–30s `beginBackgroundTask`
   grant; requested when remaining <=35s) or on wake/foreground, guaranteeing a distinct `ContentState` so ActivityKit
   redraws red (`+0:01` / `OVERTIME`). `staleDate` is also set to zero as a secondary hint, though iOS evaluates

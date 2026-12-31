@@ -22,8 +22,11 @@ struct RestFace {
         isOver = state.isOvertime || timer.isOver(at: .now) || (isStale && timer.pausedAt == nil)
     }
 
+    static let restColor = Color(red: 0.73, green: 0.98, blue: 0.47)
+    static let overtimeColor = Color(red: 1, green: 0.35, blue: 0.37)
+
     var isPaused: Bool { timer.pausedAt != nil }
-    var color: Color { isOver ? Color(red: 1, green: 0.35, blue: 0.37) : Color(red: 0.73, green: 0.98, blue: 0.47) }
+    var color: Color { isOver ? Self.overtimeColor : Self.restColor }
     var background: Color { isOver ? Color(red: 0.23, green: 0.07, blue: 0.08) : .black }
 
     var time: some View {
@@ -43,24 +46,47 @@ struct RestFace {
         .foregroundStyle(color)
     }
 
-    /// Watch Smart Stack timer text. Uses `Text(timerInterval:...)` instead of `style: .timer` so watchOS
-    /// always renders digital `m:ss` / `+m:ss` and never degrades to relative prose ("<1 min...", "1 minute")
-    /// under Smart Stack or Always-On reduced cadence. Phone Lock Screen and Dynamic Island keep `time`.
+    /// Watch Smart Stack timer text. Uses `Text(timerInterval:...)` instead of `style: .timer`, which is
+    /// expected to keep digital `m:ss` / `+m:ss` formatting instead of relative prose ("<1 min...",
+    /// "1 minute") on watchOS (to be confirmed on wrist). Phone Lock Screen and Dynamic Island keep `time`.
+    ///
+    /// In the resting state (`!isOver && !isPaused`), both the countdown (`startedAt...endsAt`) and a
+    /// compact system-driven overtime count-up (`endsAt...endsAt+4h`) are rendered. Because a bounded
+    /// `countsDown: true` interval clamps at `0:00` at `endsAt`, pairing it with the overtime interval
+    /// ensures exact `+m:ss` overtime ticks from zero onward even if the phone app is suspended past
+    /// iOS's ~25-30s background task grant and `staleDate` has not re-rendered the red `isOver` layout yet.
     var watchTime: some View {
         Group {
             if let pausedAt = timer.pausedAt {
                 Text((isOver ? "+" : "")
                     + clockText(isOver ? timer.overtime(at: pausedAt) : timer.remaining(at: pausedAt).rounded(.up)))
+                    .font(.system(size: 28, weight: .bold))
+                    .minimumScaleFactor(0.55)
+                    .foregroundStyle(color)
+                    .frame(maxWidth: 82, alignment: .trailing)
             } else if isOver {
                 Text("+\(timerInterval: timer.watchTimerInterval(isOver: true), pauseTime: nil, countsDown: false, showsHours: false)")
+                    .font(.system(size: 28, weight: .bold))
+                    .minimumScaleFactor(0.55)
+                    .foregroundStyle(color)
+                    .frame(maxWidth: 82, alignment: .trailing)
             } else {
-                Text(timerInterval: timer.watchTimerInterval(isOver: false), pauseTime: nil, countsDown: true, showsHours: false)
+                VStack(alignment: .trailing, spacing: -2.5) {
+                    Text(timerInterval: timer.watchTimerInterval(isOver: false), pauseTime: nil, countsDown: true, showsHours: false)
+                        .font(.system(size: 17, weight: .bold))
+                        .minimumScaleFactor(0.6)
+                        .foregroundStyle(Self.restColor)
+                    Text("+\(timerInterval: timer.watchTimerInterval(isOver: true), pauseTime: nil, countsDown: false, showsHours: false)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .minimumScaleFactor(0.7)
+                        .foregroundStyle(Self.overtimeColor.opacity(0.85))
+                }
+                .frame(maxWidth: 68, alignment: .trailing)
             }
         }
         .monospacedDigit()
         .multilineTextAlignment(.trailing)
         .lineLimit(1)
-        .foregroundStyle(color)
     }
 
     var status: String {
@@ -149,7 +175,7 @@ struct SmartStackRest: View {
             HStack(spacing: 4) {
                 Text(rest.timer.label).font(.system(size: 13, weight: .semibold)).lineLimit(2).minimumScaleFactor(0.8)
                 Spacer(minLength: 0)
-                rest.watchTime.font(.system(size: 28, weight: .bold)).minimumScaleFactor(0.55).frame(maxWidth: 82, alignment: .trailing)
+                rest.watchTime
             }
             .frame(maxHeight: .infinity)
             HStack(spacing: 4) {

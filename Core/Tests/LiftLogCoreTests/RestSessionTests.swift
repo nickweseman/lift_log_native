@@ -216,12 +216,16 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     let overtime = timer.watchTimerInterval(isOver: true)
     #expect(overtime.lowerBound == at(150))
     #expect(overtime.upperBound == at(150 + RestSession.abandonedAfter))
+    // Countdown and overtime ranges meet at endsAt with zero gap so dual-interval Smart Stack
+    // views transition cleanly from countdown to system-driven overtime without waking the app.
+    #expect(countdown.upperBound == overtime.lowerBound)
 
     // Extend from overtime resets countdown bounds cleanly to the new endsAt
     s.extend(at: at(200))
     let extended = s.current!
     #expect(extended.watchTimerInterval(isOver: false) == t0...at(230))
     #expect(extended.watchTimerInterval(isOver: true) == at(230)...at(230 + RestSession.abandonedAfter))
+    #expect(extended.watchTimerInterval(isOver: false).upperBound == extended.watchTimerInterval(isOver: true).lowerBound)
 
     // Shortening to zero clamps cleanly without producing an invalid range
     var short = resting(20)
@@ -229,11 +233,13 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     let clamped = short.current!
     #expect(clamped.watchTimerInterval(isOver: false) == t0...at(5))
     #expect(clamped.watchTimerInterval(isOver: true) == at(5)...at(5 + RestSession.abandonedAfter))
+    #expect(clamped.watchTimerInterval(isOver: false).upperBound == clamped.watchTimerInterval(isOver: true).lowerBound)
 
     // Defensive guard when startedAt > endsAt (synthetic/skewed input): lowerBound never exceeds upperBound
     let skewed = RestTimer(key: "k", label: "Row", kind: .working, startedAt: at(100), endsAt: at(60))
     #expect(skewed.watchTimerInterval(isOver: false) == at(60)...at(60))
     #expect(skewed.watchTimerInterval(isOver: true) == at(60)...at(60 + RestSession.abandonedAfter))
+    #expect(skewed.watchTimerInterval(isOver: false).upperBound == skewed.watchTimerInterval(isOver: true).lowerBound)
 }
 
 @Test func serverAddress() {

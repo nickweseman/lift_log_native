@@ -298,14 +298,14 @@ final class IntentTests: XCTestCase {
                      state(-42, "Chest press", next: next), state(-75, "Chest press", next: next),
                      state(95, "Incline press · Hammer Strength", paused: true, next: next), state(10, "Timer test", next: nil)]
         for face in faces {
-            let range = face.timer.watchTimerInterval(isOver: face.isOver)
-            XCTAssertLessThanOrEqual(range.lowerBound, range.upperBound)
-            if face.isOver {
-                XCTAssertEqual(range.lowerBound, face.timer.endsAt)
-                XCTAssertEqual(range.upperBound.timeIntervalSince(face.timer.endsAt), RestSession.abandonedAfter, accuracy: 0.5)
-            } else {
-                XCTAssertEqual(range.upperBound, face.timer.endsAt)
-            }
+            let countdown = face.timer.watchTimerInterval(isOver: false)
+            let overtime = face.timer.watchTimerInterval(isOver: true)
+            XCTAssertLessThanOrEqual(countdown.lowerBound, countdown.upperBound)
+            XCTAssertLessThanOrEqual(overtime.lowerBound, overtime.upperBound)
+            XCTAssertEqual(countdown.upperBound, face.timer.endsAt)
+            XCTAssertEqual(overtime.lowerBound, face.timer.endsAt)
+            XCTAssertEqual(countdown.upperBound, overtime.lowerBound)
+            XCTAssertEqual(overtime.upperBound.timeIntervalSince(face.timer.endsAt), RestSession.abandonedAfter, accuracy: 0.5)
         }
         for (name, size) in [("40mm", CGSize(width: 152, height: 69.5)), ("44mm", CGSize(width: 173, height: 76.5))] {
             let gallery = VStack(spacing: 10) {

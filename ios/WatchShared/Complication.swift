@@ -35,8 +35,10 @@ struct ComplicationEntry: TimelineEntry {
     var isOver: Bool { rest?.isOver(at: date) ?? false }
     var color: Color { isOver ? .red : .green }
 
-    /// Uses `Text(timerInterval:...)` instead of `style: .timer` so watchOS keeps digital `m:ss` / `+m:ss`
-    /// formatting instead of degrading to relative prose ("<1 minute", "1 minute").
+    /// Uses `Text(timerInterval:...)` instead of `style: .timer`, expected to keep digital `m:ss` / `+m:ss`
+    /// formatting instead of relative prose ("<1 minute", "1 minute") on watchOS (to be confirmed on wrist).
+    /// WidgetKit switches entries at `rest.endsAt` via `Provider.getTimeline`, so overtime starts at zero
+    /// without waking the app.
     @ViewBuilder var time: some View {
         if let rest, let pausedAt = rest.pausedAt {
             Text((isOver ? "+" : "")
