@@ -8,8 +8,9 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
     let identifier = "LiftLogPlugin"
     let jsName = "LiftLogNative"
     let pluginMethods: [CAPPluginMethod] = [
-        "getState", "startRest", "stopForFinalSet", "undoRest", "togglePause", "shorten", "extend", "stop", "finishSession",
-        "setAllowance", "setAllowanceConfig", "setWorkout", "setHaptics", "setServer", "setCode", "sync", "shareFile",
+        "getState", "startRest", "stopForFinalSet", "undoRest", "togglePause", "shorten", "extend", "stop",
+        "finishSession", "restoreSessionTimer", "resetSession", "setAllowance", "setAllowanceConfig",
+        "setWorkout", "setHaptics", "setServer", "setCode", "sync", "shareFile",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     override func load() {
@@ -90,8 +91,29 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func finishSession(_ call: CAPPluginCall) {
         onMain {
-            let overtime = RestController.shared.finish()
-            call.resolve(RestController.shared.webState.merging(["overtime": overtime]) { $1 })
+            let summary = RestController.shared.finishSummary()
+            let startedMs: Any = summary.startedAt.map { ($0.timeIntervalSince1970 * 1000).rounded() } ?? NSNull()
+            call.resolve(RestController.shared.webState.merging([
+                "overtime": summary.overtime,
+                "finishedSessionStartedAt": startedMs,
+            ]) { $1 })
+        }
+    }
+
+    @objc func restoreSessionTimer(_ call: CAPPluginCall) {
+        let startedAt: Date? = call.getDouble("startedAt").flatMap { ms in
+            ms.isFinite && ms > 0 ? Date(timeIntervalSince1970: ms / 1000) : nil
+        }
+        let overage: TimeInterval? = call.getDouble("overageSeconds").flatMap { seconds in
+            seconds.isFinite && seconds >= 0 ? seconds : nil
+        }
+        change(call) { $0.restore(startedAt: startedAt, banked: overage, at: .now) }
+    }
+
+    @objc func resetSession(_ call: CAPPluginCall) {
+        onMain {
+            RestController.shared.resetSession()
+            call.resolve(RestController.shared.webState)
         }
     }
 

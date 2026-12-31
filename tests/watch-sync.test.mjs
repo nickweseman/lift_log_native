@@ -195,3 +195,22 @@ test('the Watch hears that the session finished before it sees the next, empty o
   const names = app.json('Capacitor.Plugins.LiftLogNative.calls.map((c) => c[0])');
   assert.ok(names.indexOf('finishSession') < names.lastIndexOf('setWorkout'));
 });
+
+test('Watch first warm-up sets session timer startedAt and carries into finished history entry', async () => {
+  const wuAt = Date.parse('2026-12-31T15:42:00Z');
+  const setAt = Date.parse('2026-12-31T15:45:00Z');
+  const app = await loadApp({ now: '2026-12-31T15:42:00.000Z' });
+  await watch(app, { id: 'wu-start', kind: 'warmup', exercise: 't1', set: 0, at: wuAt });
+  assert.equal(app.json('state.session.timer.startedAt'), '2026-12-31T15:42:00Z');
+
+  await watch(app, log('set-1', 't1', 0, 8, { at: setAt }));
+  assert.equal(app.cloud().session.timer.startedAt, '2026-12-31T15:42:00Z');
+
+  app.run("setNow('2026-12-31T16:12:00.000Z'); finish()");
+  await settle();
+  await app.upload();
+  const saved = app.cloud().history[0];
+  assert.equal(saved.timer.startedAt, '2026-12-31T15:42:00Z');
+  assert.equal(saved.timer.finishedAt, '2026-12-31T16:12:00Z');
+  assert.equal(saved.timer.sessionSeconds, 1800);
+});

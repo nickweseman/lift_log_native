@@ -5,6 +5,8 @@
 let native = {
   timer: null,
   banked: 0,
+  sessionStartedAt: null,
+  sessionAbandoned: false,
   haptics: true,
   allowanceSetup: ALLOWANCE_SETUP_DEFAULT,
   allowancePerRep: ALLOWANCE_PER_REP_DEFAULT,
@@ -12,6 +14,8 @@ let native = {
   pending: [],
   ...nativeBoot.state,
 };
+let finishingSession = 0,
+  pullingCloud = 0;
 
 function addBefore(html, marker, addition) {
   const at = html.indexOf(marker);
@@ -22,18 +26,146 @@ function addBefore(html, marker, addition) {
   return html.slice(0, at) + addition + html.slice(at);
 }
 
-function nativeUpdate(next) {
+function persistSessionTimer(markDirty) {
+  if (markDirty) save();
+  else {
+    try {
+      localStorage.setItem(KEY, JSON.stringify(state));
+    } catch {}
+  }
+}
+
+// Mirrors live native session timer state (startedAt + accumulated overage + allowance params)
+// onto the in-progress session so crash/relaunch never loses it.
+function syncSessionTimerFromNative({ markDirty = false, clearWhenEmpty = false } = {}) {
+  if (typeof state === 'undefined' || !state?.session || finishingSession > 0 || pullingCloud > 0) return;
+  if ((native.pending || []).length > 0) return; // wait until drainWatch pulls & applies pending events
+  const rawExisting = readSessionTimer(state.session);
+  const nativeStartedMs =
+    typeof native.sessionStartedAt === 'number' && Number.isFinite(native.sessionStartedAt)
+      ? native.sessionStartedAt
+      : null;
+  const nativeBanked = nonNegativeInt(native.banked);
+  const nativeEmpty =
+    nativeStartedMs == null && !native.timer && (nativeBanked == null || nativeBanked === 0);
+  if (
+    rawExisting &&
+    nativeEmpty &&
+    (native.sessionAbandoned === true || isSessionTimerAbandoned(rawExisting))
+  ) {
+    delete state.session.timer;
+    persistSessionTimer(false);
+    return;
+  }
+  if (clearWhenEmpty && nativeEmpty) {
+    if (state.session.timer !== undefined) {
+      delete state.session.timer;
+      persistSessionTimer(markDirty);
+    }
+    return;
+  }
+  const existing = rawExisting && !isSessionTimerAbandoned(rawExisting) ? rawExisting : null;
+  const startedAtMs =
+    existing?.startedAtMs != null && nativeStartedMs != null
+      ? Math.min(existing.startedAtMs, nativeStartedMs)
+      : (nativeStartedMs ?? existing?.startedAtMs ?? null);
+  const hasActiveNative =
+    nativeStartedMs != null ||
+    native.timer?.kind === 'working' ||
+    native.timer?.kind === 'warmup' ||
+    (nativeBanked != null && nativeBanked > 0);
+  const overageSeconds = hasActiveNative
+    ? (nativeBanked ?? existing?.overageSeconds ?? 0)
+    : (existing?.overageSeconds ?? null);
+  const allowance = hasNativeAllowanceParams(native)
+    ? allowanceParamsFromNative(native)
+    : existing?.allowance || allowanceParamsFromNative(native);
+  const nextTimer = buildInProgressTimer({ startedAtMs, overageSeconds, allowance });
+  if (!nextTimer) return;
+  if (JSON.stringify(state.session.timer ?? null) !== JSON.stringify(nextTimer)) {
+    state.session.timer = nextTimer;
+    persistSessionTimer(markDirty);
+  }
+}
+
+// Reconciles persisted in-progress `state.session.timer` with native `RestSession` on relaunch or cloud pull.
+// Discards abandoned (>12h idle or dropped by Swift) timers so old workouts never bleed into a new day.
+function reconcileSessionTimer() {
+  if (typeof state === 'undefined' || !state?.session || finishingSession > 0 || pullingCloud > 0) return;
+  const saved = readSessionTimer(state.session);
+  const nativeStartedMs =
+    typeof native.sessionStartedAt === 'number' && Number.isFinite(native.sessionStartedAt)
+      ? native.sessionStartedAt
+      : null;
+  const nativeBanked = nonNegativeInt(native.banked) ?? 0;
+  const nativeEmpty = !native.timer && nativeStartedMs == null && nativeBanked === 0;
+  if (saved && nativeEmpty && (native.sessionAbandoned === true || isSessionTimerAbandoned(saved))) {
+    delete state.session.timer;
+    persistSessionTimer(false);
+    return;
+  }
+  const activeSaved = saved && !isSessionTimerAbandoned(saved) ? saved : null;
+  const needsStarted =
+    activeSaved?.startedAtMs != null &&
+    (nativeStartedMs == null || activeSaved.startedAtMs < nativeStartedMs);
+  const needsOverage =
+    activeSaved?.overageSeconds != null &&
+    activeSaved.overageSeconds > 0 &&
+    !native.timer &&
+    activeSaved.overageSeconds > nativeBanked;
+  if (nativePlugin && (needsStarted || needsOverage)) {
+    const payload = {};
+    if (activeSaved.startedAtMs != null) payload.startedAt = activeSaved.startedAtMs;
+    if (activeSaved.overageSeconds != null) payload.overageSeconds = activeSaved.overageSeconds;
+    nativeCall('restoreSessionTimer', payload).then(nativeUpdate, () => {});
+    return;
+  }
+  syncSessionTimerFromNative({ markDirty: !document.hidden && !needsPull });
+}
+
+// Clears stale native timer state when a cloud pull replaces the session with a new one (e.g. finished in PWA).
+async function resetNativeSessionForNewCloudSession() {
+  const newSessionMs = parseIsoMs(state.session?.date) ?? 0;
+  const hasNewPendingWatch = (native.pending || []).some(
+    (e) => typeof e?.at === 'number' && Number.isFinite(e.at) && e.at >= newSessionMs,
+  );
+  if (hasNewPendingWatch) return;
+  const hadNativeSession =
+    native.timer != null ||
+    (typeof native.sessionStartedAt === 'number' && Number.isFinite(native.sessionStartedAt)) ||
+    (nonNegativeInt(native.banked) ?? 0) > 0;
+  native = { ...native, timer: null, banked: 0, sessionStartedAt: null, sessionAbandoned: false };
+  drawRestBar();
+  if (nativePlugin && hadNativeSession) {
+    try {
+      const next = await nativeCall('resetSession');
+      if (next) {
+        native = { ...native, ...next };
+        drawRestBar();
+      }
+    } catch {}
+  }
+}
+
+function nativeUpdate(next, options = {}) {
   if (next) native = { ...native, ...next };
   drawRestBar();
   const status = $('nativeStatus');
   if (status) status.innerHTML = nativeStatusHtml();
+  syncSessionTimerFromNative({
+    markDirty: options.markDirty ?? (!document.hidden && !needsPull),
+    clearWhenEmpty: options.clearWhenEmpty === true,
+  });
 }
 
 // Runs a native command and shows its new state. Failures are visible, never silent.
 async function nativeRun(method, options) {
   try {
     const next = await nativeCall(method, options);
-    nativeUpdate(next);
+    nativeUpdate(next, {
+      markDirty: ['startRest', 'stopForFinalSet', 'undoRest', 'stop', 'setAllowanceConfig'].includes(method),
+      clearWhenEmpty: method === 'undoRest',
+    });
     return next;
   } catch (e) {
     toast(e?.message || 'The timer did not respond');
@@ -212,24 +344,114 @@ home = function () {
 const webFinish = finish;
 finish = function () {
   const before = state.history.length;
+  const rawPrevSessionTimer = readSessionTimer(state.session);
+  const prevSessionTimer =
+    rawPrevSessionTimer && !isSessionTimerAbandoned(rawPrevSessionTimer) ? rawPrevSessionTimer : null;
+  const preNative = {
+    timer: native.timer ? { ...native.timer } : null,
+    sessionStartedAt: native.sessionStartedAt,
+    banked: native.banked,
+    allowanceSetup: native.allowanceSetup,
+    allowancePerRep: native.allowancePerRep,
+  };
+  const finishNowMs = Date.now();
   webFinish();
   if (state.history.length === before) return; // nothing logged: not finished
-  const id = state.history[0].id;
-  nativeRun('finishSession').then((result) => {
-    if (!result) return;
-    writeNative(OVERTIME_KEY, { id, seconds: result.overtime });
-    if (page === 'history') render();
-  });
+  const entry = state.history[0];
+  const id = entry.id;
+  const finishedAtMs = parseIsoMs(entry.date) ?? finishNowMs;
+
+  const applyFinalTimer = (overtime, nativeStartedAtMs, allowanceSource) => {
+    const target = state.history.find((h) => h.id === id);
+    if (!target) return null;
+    const startedCandidates = [prevSessionTimer?.startedAtMs, nativeStartedAtMs].filter(
+      (x) => typeof x === 'number' && Number.isFinite(x),
+    );
+    const startedAtMs = startedCandidates.length ? Math.min(...startedCandidates) : null;
+    const allowance = hasNativeAllowanceParams(allowanceSource)
+      ? allowanceParamsFromNative(allowanceSource)
+      : prevSessionTimer?.allowance || allowanceParamsFromNative(allowanceSource);
+    const finalTimer = buildFinishedTimer({
+      startedAtMs,
+      finishedAtMs,
+      overageSeconds: overtime,
+      allowance,
+    });
+    if (finalTimer) {
+      if (JSON.stringify(target.timer ?? null) !== JSON.stringify(finalTimer)) {
+        target.timer = finalTimer;
+        save();
+      }
+    } else if (target.timer !== undefined) {
+      delete target.timer;
+      save();
+    }
+    return finalTimer;
+  };
+
+  const syncOverage =
+    sessionTotalOverage(preNative.timer, preNative.banked, finishNowMs) ??
+    prevSessionTimer?.overageSeconds ??
+    null;
+  const syncTimer = applyFinalTimer(syncOverage, preNative.sessionStartedAt, preNative);
+  if (syncTimer && page === 'history') render();
+
+  finishingSession++;
+  nativeRun('finishSession')
+    .then((result) => {
+      if (!result) return;
+      const authStartedMs =
+        typeof result.finishedSessionStartedAt === 'number' &&
+        Number.isFinite(result.finishedSessionStartedAt)
+          ? result.finishedSessionStartedAt
+          : preNative.sessionStartedAt;
+      const authOverage =
+        typeof result.overtime === 'number' && Number.isFinite(result.overtime)
+          ? result.overtime
+          : syncOverage;
+      const finalTimer = applyFinalTimer(authOverage, authStartedMs, result);
+      if (finalTimer?.overageSeconds != null) {
+        writeNative(OVERTIME_KEY, { id, seconds: finalTimer.overageSeconds });
+      }
+      if (page === 'history') render();
+    })
+    .finally(() => {
+      finishingSession = Math.max(0, finishingSession - 1);
+    });
 };
+
+function injectHistoryTimerStats(html) {
+  for (const h of state.history.slice(0, historyShown)) {
+    const text = formatTimerStats(h);
+    if (!text) continue;
+    const marker = `<button class="btn subtle small" onclick="openEditSession('${h.id}')">Edit</button>`;
+    const at = html.indexOf(marker);
+    if (at < 0) continue;
+    const closeGrow = html.lastIndexOf('</div>', at);
+    if (closeGrow < 0) continue;
+    html =
+      html.slice(0, closeGrow) +
+      `<div class="tiny timerstats">${esc(text)}</div>` +
+      html.slice(closeGrow);
+  }
+  return html;
+}
 
 const webHistoryView = historyView;
 historyView = function () {
+  const latest = state.history[0];
+  const latestTimer = readSessionTimer(latest);
   const last = readNative(OVERTIME_KEY);
-  const show = last.id && last.id === state.history[0]?.id;
+  const latestOverage =
+    latestTimer?.overageSeconds != null
+      ? latestTimer.overageSeconds
+      : latest && last.id && last.id === latest.id && nonNegativeInt(last.seconds) != null
+        ? nonNegativeInt(last.seconds)
+        : null;
   return (
-    (show
-      ? `<div class="card overtimecard"><div class="tiny">Rest overtime in your latest workout</div><strong>${clock(last.seconds)}</strong></div>`
-      : '') + webHistoryView()
+    (latestOverage != null
+      ? `<div class="card overtimecard"><div class="tiny">Rest overtime in your latest workout</div><strong>${clock(latestOverage)}</strong></div>`
+      : '') + injectHistoryTimerStats(webHistoryView())
   );
 };
 
@@ -315,9 +537,41 @@ exportJSON = function () {
 
 // ---- Startup ----
 
+const webPull = pull;
+pull = async function (automatic = false) {
+  const prevSessionDate = state.session?.date;
+  const prevHistoryIds = new Set((state.history || []).map((h) => h.id));
+  const wasNeedsPull = needsPull;
+  pullingCloud++;
+  let result;
+  try {
+    result = await webPull(automatic);
+    const sessionDateChanged = state.session?.date !== prevSessionDate;
+    const pulledNewHistory = (state.history || []).some((h) => !prevHistoryIds.has(h.id));
+    const hasLoggedNow = Object.values(state.session?.sets || {}).some((rows) =>
+      rows.some((r) => r.logged),
+    );
+    const sessionReplaced =
+      (!wasNeedsPull && (sessionDateChanged || (pulledNewHistory && !hasLoggedNow))) ||
+      (wasNeedsPull &&
+        sessionDateChanged &&
+        typeof native.sessionStartedAt === 'number' &&
+        Number.isFinite(native.sessionStartedAt) &&
+        (parseIsoMs(state.session?.date) ?? 0) > native.sessionStartedAt);
+    if (sessionReplaced) {
+      await resetNativeSessionForNewCloudSession();
+    }
+  } finally {
+    pullingCloud = Math.max(0, pullingCloud - 1);
+  }
+  reconcileSessionTimer();
+  return result;
+};
+
 nativePlugin?.addListener('state', (next) => nativeUpdate(next)); // watch-sync.js extends nativeUpdate
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden) nativeCall('getState').then(nativeUpdate, () => {});
 });
 setInterval(tickRestBar, 250);
 drawRestBar();
+setTimeout(reconcileSessionTimer, 0);

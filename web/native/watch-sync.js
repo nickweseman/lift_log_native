@@ -164,8 +164,15 @@ async function drainWatch() {
       if (lastSyncAt === before && document.hidden) return;
     }
     const applied = readNative(APPLIED_KEY);
-    for (const event of waiting()) applied[event.id] = applyWatchEvent(event, applied) ?? -1;
+    const events = waiting();
+    for (const event of events) applied[event.id] = applyWatchEvent(event, applied) ?? -1;
     writeNative(APPLIED_KEY, Object.fromEntries(Object.entries(applied).slice(-APPLIED_KEPT)));
+    const appliedIds = new Set(Object.keys(applied));
+    native.pending = (native.pending || []).filter((event) => !appliedIds.has(event.id));
+    syncSessionTimerFromNative({
+      markDirty: needsCloud,
+      clearWhenEmpty: events.some((event) => event.kind === 'undo' || event.kind === 'undoWarmup'),
+    });
     if (dirty) push(); // now, not after the usual delay: iOS may suspend the page
     publishWorkout();
   } finally {
@@ -174,8 +181,8 @@ async function drainWatch() {
 }
 
 const watchUpdate = nativeUpdate;
-nativeUpdate = function (next) {
-  watchUpdate(next);
+nativeUpdate = function (next, options) {
+  watchUpdate(next, options);
   drainWatch();
 };
 

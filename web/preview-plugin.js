@@ -1,12 +1,27 @@
 // Browser preview and tests only (never in the app): a simplified stand-in for the Swift plugin.
 // The real timer rules are in Core/ and are tested there.
 (() => {
-  let timer = null, banked = 0, undo = null, listener = () => {};
-  let allowanceSetup = 10, allowancePerRep = 4;
-  let pending = [], handled = new Set();
+  const SESSION_ABANDONED_MS = 12 * 3600 * 1000;
+  const bootState = window.__liftlogBoot?.state || {};
+  let timer = bootState.timer ? { ...bootState.timer } : null,
+    banked = typeof bootState.banked === 'number' ? bootState.banked : 0,
+    sessionStartedAt = typeof bootState.sessionStartedAt === 'number' ? bootState.sessionStartedAt : null,
+    sessionAbandoned = bootState.sessionAbandoned === true,
+    undo = null,
+    listener = () => {};
+  let allowanceSetup = typeof bootState.allowanceSetup === 'number' ? bootState.allowanceSetup : 10,
+    allowancePerRep = typeof bootState.allowancePerRep === 'number' ? bootState.allowancePerRep : 4;
+  let pending = Array.isArray(bootState.pending) ? [...bootState.pending] : [],
+    handled = new Set();
+  const recordStart = (ms) => {
+    if (typeof ms !== 'number' || !Number.isFinite(ms)) return;
+    if (sessionStartedAt == null || ms < sessionStartedAt) sessionStartedAt = ms;
+  };
   const view = () => ({
     timer: timer && { ...timer },
     banked,
+    sessionStartedAt,
+    sessionAbandoned,
     haptics: true,
     allowanceSetup,
     allowancePerRep,
@@ -24,8 +39,10 @@
     calls: [],
     getState: async () => view(),
     startRest: async ({ key, label, kind, seconds, allowance = 0, allowanceReps, previousAllowance }) => {
-      undo = { timer, banked, stoppedKey: null };
+      undo = { timer, banked, sessionStartedAt, stoppedKey: null };
       banked += over(previousAllowance);
+      if (kind === 'warmup' || kind === 'working') recordStart(Date.now());
+      sessionAbandoned = false;
       timer = {
         key,
         label,
@@ -37,8 +54,10 @@
       return done();
     },
     stopForFinalSet: async ({ key, previousAllowance }) => {
-      undo = { timer, banked, stoppedKey: key };
+      undo = { timer, banked, sessionStartedAt, stoppedKey: key };
       banked += over(previousAllowance);
+      recordStart(Date.now());
+      sessionAbandoned = false;
       timer = null;
       return done();
     },
@@ -58,7 +77,8 @@
       return done();
     },
     undoRest: async ({ key }) => {
-      if ((timer?.key === key || (!timer && undo?.stoppedKey === key)) && undo) ({ timer, banked } = undo);
+      if ((timer?.key === key || (!timer && undo?.stoppedKey === key)) && undo)
+        ({ timer, banked, sessionStartedAt } = undo);
       undo = null;
       return done();
     },
@@ -84,10 +104,40 @@
     },
     stop: async () => ((banked += over()), (timer = null), done()),
     finishSession: async () => {
-      const overtime = banked;
+      const overtime = banked + over();
+      const finishedSessionStartedAt = sessionStartedAt;
       timer = null;
       banked = 0;
-      return { ...done(), overtime };
+      sessionStartedAt = null;
+      sessionAbandoned = false;
+      undo = null;
+      return { ...done(), overtime, finishedSessionStartedAt };
+    },
+    restoreSessionTimer: async ({ startedAt, overageSeconds }) => {
+      if (typeof startedAt === 'number' && Number.isFinite(startedAt) && startedAt > 0) {
+        if (!timer && Date.now() - startedAt > SESSION_ABANDONED_MS) return done();
+        recordStart(startedAt);
+        sessionAbandoned = false;
+      }
+      if (
+        typeof overageSeconds === 'number' &&
+        Number.isFinite(overageSeconds) &&
+        overageSeconds > 0 &&
+        !timer &&
+        overageSeconds > banked
+      ) {
+        banked = overageSeconds;
+        sessionAbandoned = false;
+      }
+      return done();
+    },
+    resetSession: async () => {
+      timer = null;
+      banked = 0;
+      sessionStartedAt = null;
+      sessionAbandoned = false;
+      undo = null;
+      return done();
     },
     setWorkout: async ({ workout, applied }) => {
       plugin.workout = workout;
@@ -106,7 +156,15 @@
     realFetch: window.fetch.bind(window),
     // For tests: what Swift does when the Watch sends events.
     fromWatch(...events) {
-      for (const e of events) if (!handled.has(e.id)) (handled.add(e.id), pending.push(e));
+      for (const e of events)
+        if (!handled.has(e.id)) {
+          handled.add(e.id);
+          pending.push(e);
+          if ((e.kind === 'warmup' || e.kind === 'log') && typeof e.at === 'number' && Number.isFinite(e.at)) {
+            recordStart(e.at);
+            sessionAbandoned = false;
+          }
+        }
       done();
     },
   };

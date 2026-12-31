@@ -222,3 +222,135 @@ function restDisplay(timer, banked, now = Date.now()) {
     total: clock(banked + (over && counts ? overSeconds : 0)),
   };
 }
+
+// ---- Session timer stats (additive nullable `timer` on session & history entries, PWA-safe) ----
+
+const SESSION_ABANDONED_MS = 12 * 3600 * 1000;
+
+function isoSeconds(ms) {
+  if (typeof ms !== 'number' || !Number.isFinite(ms)) return null;
+  return new Date(Math.floor(ms / 1000) * 1000).toISOString().replace(/\.\d{3}Z$/, 'Z');
+}
+
+function parseIsoMs(value) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function nonNegativeInt(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) return null;
+  return Math.floor(value);
+}
+
+function readAllowanceParams(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const setup = value.setupSeconds;
+  const perRep = value.secondsPerRep;
+  if (typeof setup !== 'number' || !Number.isFinite(setup) || setup < 0) return null;
+  if (typeof perRep !== 'number' || !Number.isFinite(perRep) || perRep < 0) return null;
+  return { setupSeconds: setup, secondsPerRep: perRep };
+}
+
+function hasNativeAllowanceParams(source) {
+  const setup = source?.allowanceSetup ?? source?.allowance?.setupSeconds;
+  const perRep = source?.allowancePerRep ?? source?.allowance?.secondsPerRep;
+  return (
+    typeof setup === 'number' &&
+    Number.isFinite(setup) &&
+    setup >= 0 &&
+    typeof perRep === 'number' &&
+    Number.isFinite(perRep) &&
+    perRep >= 0
+  );
+}
+
+// Reads the allowance parameters actually applied by the native rest timer.
+// Reuses #15's `allowanceSetup` / `allowancePerRep` (default 10s setup, 4s/rep).
+function allowanceParamsFromNative(source) {
+  if (hasNativeAllowanceParams(source)) {
+    const setup = source.allowanceSetup ?? source.allowance.setupSeconds;
+    const perRep = source.allowancePerRep ?? source.allowance.secondsPerRep;
+    return { setupSeconds: setup, secondsPerRep: perRep };
+  }
+  const cfg = allowanceConfig(source);
+  return { setupSeconds: cfg.setup, secondsPerRep: cfg.perRep };
+}
+
+// Mirrors RestSession.totalOvertime(at:) / Watch total-overage display: banked + running working overtime
+// past `endsAt + allowanceSeconds` (excludes set-time allowance, warm-ups, and timer tests).
+function sessionTotalOverage(timer, banked, now = Date.now()) {
+  const hasBase = typeof banked === 'number' && Number.isFinite(banked) && banked >= 0;
+  if (timer && timer.kind === 'working') {
+    const ref = timer.pausedAt ?? now;
+    const allowance = Math.max(0, Number(timer.allowanceSeconds) || 0);
+    const running = Math.max(0, (ref - (timer.endsAt + allowance * 1000)) / 1000);
+    return Math.floor((hasBase ? banked : 0) + running);
+  }
+  return hasBase ? Math.floor(banked) : null;
+}
+
+// Mirrors RestSession.sessionAbandonedAfter (12h idle): prevents expired saved session timers from reviving.
+function isSessionTimerAbandoned(saved, now = Date.now()) {
+  if (!saved || saved.startedAtMs == null) return false;
+  return now - saved.startedAtMs > SESSION_ABANDONED_MS;
+}
+
+// Null-safe reader for `entry.timer` on an in-progress session or history entry.
+// Missing or invalid fields return null (unknown), never 0.
+function readSessionTimer(entry) {
+  const t = entry?.timer;
+  if (!t || typeof t !== 'object' || Array.isArray(t)) return null;
+  const startedAtMs = parseIsoMs(t.startedAt);
+  const finishedAtMs = parseIsoMs(t.finishedAt);
+  return {
+    startedAt: startedAtMs != null ? t.startedAt : null,
+    startedAtMs,
+    finishedAt: finishedAtMs != null ? t.finishedAt : null,
+    finishedAtMs,
+    sessionSeconds: nonNegativeInt(t.sessionSeconds),
+    overageSeconds: nonNegativeInt(t.overageSeconds),
+    allowance: readAllowanceParams(t.allowance),
+  };
+}
+
+function buildInProgressTimer({ startedAtMs, overageSeconds, allowance }) {
+  const startedAt = isoSeconds(startedAtMs);
+  const overage = nonNegativeInt(overageSeconds);
+  const cleanAllowance = readAllowanceParams(allowance);
+  if (!startedAt && (overage == null || overage === 0)) return null;
+  return {
+    ...(startedAt ? { startedAt } : {}),
+    ...(overage != null ? { overageSeconds: overage } : {}),
+    ...(cleanAllowance ? { allowance: cleanAllowance } : {}),
+  };
+}
+
+function buildFinishedTimer({ startedAtMs, finishedAtMs, overageSeconds, allowance }) {
+  const startedAt = isoSeconds(startedAtMs);
+  const finishedAt = isoSeconds(finishedAtMs);
+  const overage = nonNegativeInt(overageSeconds);
+  const cleanAllowance = readAllowanceParams(allowance);
+  if (!startedAt && (overage == null || overage === 0)) return null;
+  const sessionSeconds =
+    startedAt && finishedAt
+      ? Math.max(0, Math.round((Date.parse(finishedAt) - Date.parse(startedAt)) / 1000))
+      : null;
+  return {
+    ...(startedAt ? { startedAt } : {}),
+    ...(finishedAt ? { finishedAt } : {}),
+    ...(sessionSeconds != null ? { sessionSeconds } : {}),
+    ...(overage != null ? { overageSeconds: overage } : {}),
+    ...(cleanAllowance ? { allowance: cleanAllowance } : {}),
+  };
+}
+
+// Formats displayable timer stats for a history entry; omits unknown fields and returns '' when absent.
+function formatTimerStats(entry) {
+  const t = readSessionTimer(entry);
+  if (!t) return '';
+  const parts = [];
+  if (t.sessionSeconds != null) parts.push('Session ' + clock(t.sessionSeconds));
+  if (t.overageSeconds != null) parts.push('Overage ' + clock(t.overageSeconds));
+  return parts.join(' · ');
+}

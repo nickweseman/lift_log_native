@@ -102,8 +102,10 @@ test('warm-ups: a set logged in the PWA today also counts as started', async () 
 test('unchecking a warm-up cancels its timer', async () => {
   const app = await loadApp();
   app.run("openEx('t1'); toggleWarmup('t1', 0); toggleWarmup('t1', 0)");
+  await settle();
   assert.equal(app.calls('undoRest')[0].key, 'warmup:t1:0');
   assert.equal(app.json("warmupPlan(ex('t1'))[0].done"), false);
+  assert.equal(app.run('state.session.timer'), undefined);
 });
 
 test('rest target and body part are changed per exercise and stay on this phone', async () => {
@@ -285,9 +287,12 @@ test('set-time allowance formula, Settings adjustment, and live rep-count update
   await settle();
   assert.equal(app.json('native.banked'), 0);
 
-  // Cloud payload stays clean (no allowance keys leaked into synced workout JSON)
+  // Cloud payload keeps allowance settings local (only the additive session.timer.allowance snapshot from #21 is stored)
   await app.upload();
-  assert.ok(!JSON.stringify(app.cloud()).includes('allowance'));
+  const cloudWithoutTimer = structuredClone(app.cloud());
+  delete cloudWithoutTimer.session.timer;
+  assert.ok(!JSON.stringify(cloudWithoutTimer).includes('allowance'));
+  assert.deepEqual(app.cloud().session.timer.allowance, { setupSeconds: 10, secondsPerRep: 4 });
 });
 
 test('previous-set proxy defaults displayed allowance when logged reps differ from next row; Settings preserves proxy', async () => {
@@ -509,4 +514,469 @@ test('equipment label renders with boxed style (cherry-picked from lift_log#5 / 
   assert.match(app.html('view'), /<span class="machine">Test Machine<\/span>/);
   app.run("openEx('t1')");
   assert.match(app.html('view'), /<span class="machine">Test Machine<\/span>/);
+});
+
+test('finished native session stores timer with startedAt, finishedAt, sessionSeconds, overageSeconds, and allowance', async () => {
+  const app = await loadApp({ now: '2026-12-31T15:42:00.000Z' });
+  app.run("setCat('Back'); openEx('t1')");
+  // First warm-up sets session startedAt = 15:42:00Z
+  app.run("toggleWarmup('t1', 0)");
+  await settle();
+  assert.deepEqual(app.json('state.session.timer'), {
+    startedAt: '2026-12-31T15:42:00Z',
+    overageSeconds: 0,
+    allowance: { setupSeconds: 10, secondsPerRep: 4 },
+  });
+
+  // Set 1 at 15:45:00Z (8 reps -> 150s rest + 42s allowance = 192s -> overtime starts at 15:48:12Z)
+  app.run("setNow('2026-12-31T15:45:00.000Z'); toggle('t1', 0)");
+  await settle();
+  // Set 2 at 15:48:52Z (+40s allowance-adjusted overtime banked; next overtime starts at 15:52:04Z)
+  app.run("setNow('2026-12-31T15:48:52.000Z'); toggle('t1', 1)");
+  await settle();
+  assert.equal(app.json('state.session.timer.overageSeconds'), 40);
+
+  // Final set (set 3) at 15:52:29Z (+25s allowance-adjusted overtime banked -> 65s total, timer stops)
+  app.run("setNow('2026-12-31T15:52:29.000Z'); toggle('t1', 2)");
+  await settle();
+  assert.equal(app.json('state.session.timer.overageSeconds'), 65);
+  assert.equal(app.json('native.banked'), 65);
+
+  // Finish workout at 16:37:00Z (55 min = 3300s after first warm-up at 15:42:00Z)
+  app.run("setNow('2026-12-31T16:37:00.000Z'); finish()");
+  await settle();
+  await app.upload();
+
+  const saved = app.cloud().history[0];
+  assert.deepEqual(saved.timer, {
+    startedAt: '2026-12-31T15:42:00Z',
+    finishedAt: '2026-12-31T16:37:00Z',
+    sessionSeconds: 3300,
+    overageSeconds: 65,
+    allowance: { setupSeconds: 10, secondsPerRep: 4 },
+  });
+  assert.equal(
+    (Date.parse(saved.timer.finishedAt) - Date.parse(saved.timer.startedAt)) / 1000,
+    saved.timer.sessionSeconds,
+  );
+  assert.equal(app.run('state.session.timer'), undefined);
+  assert.match(app.html('view'), /Session 55:00 · Overage 1:05/);
+  assert.match(app.html('view'), /Rest overtime in your latest workout<\/div><strong>1:05/);
+
+  // Editing saved session date later must keep snapshotted sessionSeconds intact
+  app.run(`openEditSession('${saved.id}')`);
+  app.el('editSessionDate').value = '2026-12-30';
+  app.el('editSessionCategory').value = 'Back';
+  app.el('editSessionNote').value = 'Felt strong';
+  app.run('saveSessionEdit()');
+  await app.upload();
+  assert.equal(app.cloud().history[0].timer.sessionSeconds, 3300);
+  assert.equal(app.cloud().history[0].timer.overageSeconds, 65);
+});
+
+test('startedAt falls back to first logged working set when no warm-up is logged, and records custom #15 allowance params', async () => {
+  const app = await loadApp({
+    now: '2026-12-31T16:00:00.000Z',
+    boot: {
+      server: 'https://liftlog.test',
+      code: 'test-only-sync-code-0001',
+      build: 'abc1234',
+      state: { allowanceSetup: 12, allowancePerRep: 5, banked: 1070, sessionStartedAt: Date.parse('2026-12-31T15:42:00Z') },
+    },
+  });
+  // Log all 3 sets so the final set stops the rest timer (banked stays 1070s)
+  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0); toggle('t1', 1); toggle('t1', 2)");
+  await settle();
+  app.run("setNow('2026-12-31T16:37:00.000Z'); finish()");
+  await settle();
+  await app.upload();
+
+  const saved = app.cloud().history[0];
+  assert.deepEqual(saved.timer, {
+    startedAt: '2026-12-31T15:42:00Z',
+    finishedAt: '2026-12-31T16:37:00Z',
+    sessionSeconds: 3300,
+    overageSeconds: 1070,
+    allowance: { setupSeconds: 12, secondsPerRep: 5 },
+  });
+  assert.match(app.html('view'), /Session 55:00 · Overage 17:50/);
+
+  // Fallback with no warm-up and no pre-existing startedAt: uses first working set timestamp
+  const fallbackApp = await loadApp({ now: '2026-12-31T17:00:00.000Z' });
+  fallbackApp.run("setCat('Back'); openEx('t1'); toggle('t1', 0); toggle('t1', 1); toggle('t1', 2)");
+  await settle();
+  fallbackApp.run("setNow('2026-12-31T17:30:00.000Z'); finish()");
+  await settle();
+  await fallbackApp.upload();
+  const h = fallbackApp.cloud().history[0];
+  assert.equal(h.timer.startedAt, '2026-12-31T17:00:00Z');
+  assert.equal(h.timer.finishedAt, '2026-12-31T17:30:00Z');
+  assert.equal(h.timer.sessionSeconds, 1800);
+  assert.equal(h.timer.overageSeconds, 0);
+  assert.deepEqual(h.timer.allowance, { setupSeconds: 10, secondsPerRep: 4 });
+});
+
+test('PWA round-trip: state with timer passes through upstream cleanState, JSON save/load, export/import, and /api/sync intact', async () => {
+  const timer = {
+    startedAt: '2026-12-31T15:42:00Z',
+    finishedAt: '2026-12-31T16:37:00Z',
+    sessionSeconds: 3300,
+    overageSeconds: 1070,
+    allowance: { setupSeconds: 10, secondsPerRep: 4 },
+  };
+  const inProgressTimer = {
+    startedAt: '2026-12-31T18:00:00Z',
+    overageSeconds: 95,
+    allowance: { setupSeconds: 10, secondsPerRep: 4 },
+  };
+  const data = sampleState();
+  data.session.timer = structuredClone(inProgressTimer);
+  data.session.sets = { t1: [{ weight: 50, reps: 8, logged: true }] };
+  data.history = [
+    {
+      id: 'hist-with-timer',
+      date: '2026-12-31T16:37:00Z',
+      category: 'Back',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+      timer: structuredClone(timer),
+    },
+  ];
+
+  // 1. Upstream cleanState + JSON stringify/parse round-trip
+  const app = await loadApp({ data });
+  const cleaned = app.json(`cleanState(JSON.parse(JSON.stringify(${JSON.stringify(data)})))`);
+  assert.deepEqual(cleaned.history[0].timer, timer);
+  assert.deepEqual(cleaned.session.timer, inProgressTimer);
+
+  // 2. localStorage JSON save/load preserves timer
+  const stored = JSON.parse(app.values.get('pf-liftlog-v2'));
+  assert.deepEqual(stored.history[0].timer, timer);
+  assert.deepEqual(stored.session.timer, inProgressTimer);
+
+  // 3. Export JSON and re-import through upstream importJSON preserves timer
+  app.run('exportJSON()');
+  const exportedText = app.calls('shareFile')[0].text;
+  const parsedExport = JSON.parse(exportedText);
+  assert.deepEqual(parsedExport.history[0].timer, timer);
+  assert.deepEqual(parsedExport.session.timer, inProgressTimer);
+
+  await app.run(`importJSON({ text: async () => ${JSON.stringify(exportedText)} })`);
+  await app.upload();
+  assert.deepEqual(app.cloud().history[0].timer, timer);
+  assert.deepEqual(app.cloud().session.timer, inProgressTimer);
+});
+
+test('nullable and partial timer safety: absent, null, and partial timer entries load, render, export, and sync without error or fake zeros', async () => {
+  const data = sampleState();
+  data.session.timer = null; // explicitly null in-progress timer (e.g. PWA session)
+  data.session.sets = { t1: [{ weight: 50, reps: 8, logged: true }] };
+  data.history = [
+    {
+      id: 'pwa-no-timer',
+      date: '2026-12-30T16:00:00Z',
+      category: 'Back',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+    },
+    {
+      id: 'pwa-null-timer',
+      date: '2026-12-29T16:00:00Z',
+      category: 'Back',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+      timer: null,
+    },
+    {
+      id: 'partial-started-only',
+      date: '2026-12-28T16:00:00Z',
+      category: 'Back',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+      timer: { startedAt: '2026-12-28T15:00:00Z' },
+    },
+    {
+      id: 'partial-session-only',
+      date: '2026-12-27T16:00:00Z',
+      category: 'Back',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+      timer: { startedAt: '2026-12-27T15:00:00Z', finishedAt: '2026-12-27T15:40:00Z', sessionSeconds: 2400 },
+    },
+    {
+      id: 'partial-overage-only',
+      date: '2026-12-26T16:00:00Z',
+      category: 'Back',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+      timer: { overageSeconds: 185 },
+    },
+    {
+      id: 'partial-empty-obj',
+      date: '2026-12-25T16:00:00Z',
+      category: 'Back',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+      timer: {},
+    },
+  ];
+
+  const app = await loadApp({ data });
+  app.run("go('history')");
+  const html = app.html('view');
+  // Latest session is PWA-only (no timer) -> no overtimecard banner, no fabricated 0:00
+  assert.ok(!html.includes('overtimecard'));
+  assert.ok(!/\b0:00\b/.test(html));
+  // Partial entries display only the known fields, never 0 for missing fields
+  assert.match(html, /class="tiny timerstats">Session 40:00<\/div>/);
+  assert.match(html, /class="tiny timerstats">Overage 3:05<\/div>/);
+  assert.equal((html.match(/class="tiny timerstats"/g) || []).length, 2);
+
+  // Opening each entry in session editor and returning to today works without error
+  for (const h of data.history) {
+    app.run(`openEditSession('${h.id}')`);
+    assert.match(app.html('view'), /Edit saved session/);
+  }
+  app.run("go('today')");
+
+  // Finishing a PWA-only in-progress session (with timer: null and no native timer events) omits timer on history entry
+  app.run('finish()');
+  await settle();
+  await app.upload();
+  const finished = app.cloud().history[0];
+  assert.equal(finished.timer, undefined);
+  assert.ok(!app.html('view').includes('overtimecard'));
+
+  // History containing only legacy (no timer) and timer: null entries renders byte-for-byte identically to upstream PWA
+  const legacyData = sampleState();
+  legacyData.history = [data.history[0], data.history[1]];
+  const legacyApp = await loadApp({ data: legacyData });
+  assert.equal(legacyApp.run('historyView()'), legacyApp.run('webHistoryView()'));
+});
+
+test('in-progress session relaunch preserves startedAt and accumulated overage across fresh plugin and boot state', async () => {
+  // Start a session: warm-up at 15:42:00Z, set 1 at 15:45:00Z (150s rest + 42s allowance -> overtime at 15:48:12Z),
+  // set 2 at 15:49:02Z (+50s overtime -> next overtime at 15:52:14Z), final set at 15:52:34Z (+20s -> 70s total)
+  const first = await loadApp({ now: '2026-12-31T15:42:00.000Z' });
+  first.run("setCat('Back'); openEx('t1'); toggleWarmup('t1', 0)");
+  await settle();
+  first.run("setNow('2026-12-31T15:45:00.000Z'); toggle('t1', 0)");
+  await settle();
+  first.run("setNow('2026-12-31T15:49:02.000Z'); toggle('t1', 1)");
+  await settle();
+  first.run("setNow('2026-12-31T15:52:34.000Z'); toggle('t1', 2)");
+  await settle();
+  await first.upload();
+
+  assert.equal(first.cloud().session.timer.startedAt, '2026-12-31T15:42:00Z');
+  assert.equal(first.cloud().session.timer.overageSeconds, 70);
+
+  // Path A: relaunch with persisted Swift boot state (UserDefaults intact) + localStorage
+  const withBoot = await loadApp({
+    data: first.cloud(),
+    storage: Object.fromEntries(first.values),
+    now: '2026-12-31T16:00:00.000Z',
+    boot: {
+      server: 'https://liftlog.test',
+      code: 'test-only-sync-code-0001',
+      build: 'abc1234',
+      state: { sessionStartedAt: Date.parse('2026-12-31T15:42:00Z'), banked: 70 },
+    },
+  });
+  await withBoot.upload();
+  assert.equal(withBoot.calls('restoreSessionTimer').length, 0);
+  assert.equal(withBoot.json('state.session.timer.startedAt'), '2026-12-31T15:42:00Z');
+  assert.equal(withBoot.json('state.session.timer.overageSeconds'), 70);
+
+  // Path B: simulate relaunch with fresh native plugin (empty UserDefaults) but persisted localStorage + cloud
+  const relaunched = await loadApp({
+    data: first.cloud(),
+    storage: Object.fromEntries(first.values),
+    now: '2026-12-31T16:12:00.000Z',
+  });
+  await relaunched.upload();
+  // reconcileSessionTimer restored startedAt and overageSeconds into native plugin
+  assert.equal(relaunched.calls('restoreSessionTimer').length, 1);
+  assert.deepEqual(relaunched.calls('restoreSessionTimer')[0], {
+    startedAt: Date.parse('2026-12-31T15:42:00Z'),
+    overageSeconds: 70,
+  });
+  assert.equal(relaunched.json('native.sessionStartedAt'), Date.parse('2026-12-31T15:42:00Z'));
+  assert.equal(relaunched.json('native.banked'), 70);
+  assert.equal(relaunched.json('state.session.timer.startedAt'), '2026-12-31T15:42:00Z');
+  assert.equal(relaunched.json('state.session.timer.overageSeconds'), 70);
+
+  // Finish after relaunch: startedAt and accumulated 70s overage carry into history entry
+  relaunched.run('finish()');
+  await settle();
+  await relaunched.upload();
+  const entry = relaunched.cloud().history[0];
+  assert.equal(entry.timer.startedAt, '2026-12-31T15:42:00Z');
+  assert.equal(entry.timer.finishedAt, '2026-12-31T16:12:00Z');
+  assert.equal(entry.timer.sessionSeconds, 1800);
+  assert.equal(entry.timer.overageSeconds, 70);
+});
+
+test('abandoned session timer from prior day (or Swift drop) is discarded on relaunch and never leaks into next workout', async () => {
+  // Day 1 (Dec 30 15:00Z): user logs only a warm-up, never finishes
+  const day1 = await loadApp({ now: '2026-12-30T15:00:00.000Z' });
+  day1.run("setCat('Back'); openEx('t1'); toggleWarmup('t1', 0)");
+  await settle();
+  assert.equal(day1.json('state.session.timer.startedAt'), '2026-12-30T15:00:00Z');
+
+  // Day 2 (Dec 31 15:00Z, 24h later): relaunch with empty native state (what Swift dropIfAbandoned leaves)
+  const day2 = await loadApp({
+    data: day1.cloud(),
+    storage: Object.fromEntries(day1.values),
+    now: '2026-12-31T15:00:00.000Z',
+  });
+  await settle();
+  // Expired timer (>12h old) must be discarded and NEVER restored into Swift
+  assert.equal(day2.calls('restoreSessionTimer').length, 0);
+  assert.equal(day2.json('native.sessionStartedAt'), null);
+  assert.equal(day2.run('state.session.timer'), undefined);
+
+  // New workout on Day 2 from 15:00Z to 16:00Z records 3600s (not 90000s from Dec 30)
+  day2.run("setCat('Back'); openEx('t1'); toggle('t1', 0); toggle('t1', 1); toggle('t1', 2)");
+  await settle();
+  day2.run("setNow('2026-12-31T16:00:00.000Z'); finish()");
+  await settle();
+  await day2.upload();
+  const saved = day2.cloud().history[0];
+  assert.equal(saved.timer.startedAt, '2026-12-31T15:00:00Z');
+  assert.equal(saved.timer.finishedAt, '2026-12-31T16:00:00Z');
+  assert.equal(saved.timer.sessionSeconds, 3600);
+
+  // Same-day 5h-later relaunch after Swift dropped a 4h-abandoned running rest (`sessionAbandoned: true`)
+  const sameDayData = sampleState();
+  sameDayData.session.timer = {
+    startedAt: '2026-12-31T15:00:00Z',
+    overageSeconds: 45,
+    allowance: { setupSeconds: 10, secondsPerRep: 4 },
+  };
+  const afterSwiftDrop = await loadApp({
+    data: sameDayData,
+    now: '2026-12-31T20:00:00.000Z',
+    boot: {
+      server: 'https://liftlog.test',
+      code: 'test-only-sync-code-0001',
+      build: 'abc1234',
+      state: { timer: null, banked: 0, sessionStartedAt: null, sessionAbandoned: true },
+    },
+  });
+  await settle();
+  assert.equal(afterSwiftDrop.calls('restoreSessionTimer').length, 0);
+  assert.equal(afterSwiftDrop.json('native.sessionStartedAt'), null);
+  assert.equal(afterSwiftDrop.run('state.session.timer'), undefined);
+});
+
+test('finishing during running overtime stores totalOvertime matching Watch and restbar display (allowance-adjusted)', async () => {
+  // Set 1 logged at 15:00:00Z (8 reps -> 150s rest + 42s allowance = 192s -> overtime starts 15:03:12Z)
+  const app = await loadApp({ now: '2026-12-31T15:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+  await settle();
+
+  // Advance to 120s into overtime (15:05:12Z): restbar shows "Session overtime 2:00"
+  app.run("setNow('2026-12-31T15:05:12.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /Session overtime 2:00/);
+
+  // Finish while rest timer is still running in overtime: overageSeconds must be 120 (matching Watch/restbar)
+  app.run('finish()');
+  await settle();
+  await app.upload();
+  const saved = app.cloud().history[0];
+  assert.deepEqual(saved.timer, {
+    startedAt: '2026-12-31T15:00:00Z',
+    finishedAt: '2026-12-31T15:05:12Z',
+    sessionSeconds: 312,
+    overageSeconds: 120,
+    allowance: { setupSeconds: 10, secondsPerRep: 4 },
+  });
+  assert.match(app.html('view'), /Session 5:12 · Overage 2:00/);
+
+  // Finishing while inside the allowance window (15:02:50Z: 20s past target, still 22s left in 42s allowance) stores 0 overage
+  const allowApp = await loadApp({ now: '2026-12-31T15:00:00.000Z' });
+  allowApp.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+  await settle();
+  allowApp.run("setNow('2026-12-31T15:02:50.000Z'); tickRestBar()");
+  assert.match(allowApp.html('restbar'), /Session overtime 0:00/);
+  allowApp.run('finish()');
+  await settle();
+  await allowApp.upload();
+  assert.equal(allowApp.cloud().history[0].timer.overageSeconds, 0);
+
+  // Finishing with BOTH banked overtime (30s) and running overtime (120s) stores 150s (2:30)
+  const bothApp = await loadApp({ now: '2026-12-31T15:00:00.000Z' });
+  bothApp.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+  await settle();
+  // Set 2 at 15:03:42Z -> 30s banked; next overtime starts at 15:06:54Z
+  bothApp.run("setNow('2026-12-31T15:03:42.000Z'); toggle('t1', 1)");
+  await settle();
+  // Finish at 15:08:54Z (+120s running -> 150s total)
+  bothApp.run("setNow('2026-12-31T15:08:54.000Z'); tickRestBar()");
+  assert.match(bothApp.html('restbar'), /Session overtime 2:30/);
+  bothApp.run('finish()');
+  await settle();
+  await bothApp.upload();
+  assert.equal(bothApp.cloud().history[0].timer.overageSeconds, 150);
+});
+
+test('pulling a new session after a PWA finish clears native session start and overage without polluting cloud', async () => {
+  // 15:00Z: user logs set 1 in native, then set 2 with 40s overtime banked, and syncs to cloud
+  const app = await loadApp({ now: '2026-12-31T15:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+  await settle();
+  app.run("setNow('2026-12-31T15:03:52.000Z'); toggle('t1', 1)");
+  await settle();
+  await app.upload();
+  assert.equal(app.cloud().session.timer.startedAt, '2026-12-31T15:00:00Z');
+  assert.equal(app.cloud().session.timer.overageSeconds, 40);
+
+  // 16:00Z: workout is finished in the PWA (moves sets to history without timer, creates a fresh empty session)
+  const pwaFinished = structuredClone(app.cloud());
+  pwaFinished.history.unshift({
+    id: 'pwa-finished-1',
+    date: '2026-12-31T16:00:00.000Z',
+    category: 'Back',
+    sets: pwaFinished.session.sets,
+    orders: {},
+    notes: {},
+  });
+  pwaFinished.session = { date: '2026-12-31T16:00:00.000Z', sets: {}, notes: {}, orders: {} };
+  pwaFinished.category = null;
+  app.store.map.set('shared-workout-database', JSON.stringify(pwaFinished));
+
+  // 16:05Z: native pulls the new session from cloud
+  app.run("setNow('2026-12-31T16:05:00.000Z')");
+  await app.run('pull(true)');
+  await settle();
+
+  // Native session timer must be cleared, new session must have no timer, and nothing is marked dirty/uploaded
+  assert.equal(app.calls('resetSession').length, 1);
+  assert.equal(app.json('native.sessionStartedAt'), null);
+  assert.equal(app.json('native.banked'), 0);
+  assert.equal(app.json('native.timer'), null);
+  assert.equal(app.run('state.session.timer'), undefined);
+  assert.equal(app.run('dirty'), false);
+  await app.upload();
+  assert.equal(app.cloud().session.timer, undefined);
+
+  // 16:10Z -> 16:40Z: next workout starts fresh (does not inherit 15:00Z start or 40s overage)
+  app.run("setNow('2026-12-31T16:10:00.000Z'); setCat('Back'); openEx('t1'); toggle('t1', 0); toggle('t1', 1); toggle('t1', 2)");
+  await settle();
+  app.run("setNow('2026-12-31T16:40:00.000Z'); finish()");
+  await settle();
+  await app.upload();
+  const nextSaved = app.cloud().history[0];
+  assert.equal(nextSaved.timer.startedAt, '2026-12-31T16:10:00Z');
+  assert.equal(nextSaved.timer.finishedAt, '2026-12-31T16:40:00Z');
+  assert.equal(nextSaved.timer.sessionSeconds, 1800);
+  assert.equal(nextSaved.timer.overageSeconds, 0);
 });
