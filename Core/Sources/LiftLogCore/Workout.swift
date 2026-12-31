@@ -101,6 +101,8 @@ public struct Workout: Codable, Hashable, Sendable {
         }
     }
 
+    /// When the web page began this session. A new value after sets were logged means it was finished.
+    public var session: String?
     /// Body-part group chosen for today, if any.
     public var category: String?
     /// The exercise last opened on the phone or picked on the Watch.
@@ -115,6 +117,13 @@ public struct Workout: Codable, Hashable, Sendable {
         self.current = current
         self.exercises = exercises
         self.logged = logged
+    }
+
+    /// Finished somewhere other than this page (the web app on another device): the logged sets went with it.
+    public func wasFinishedElsewhere(comparedTo next: Workout) -> Bool {
+        let logged = { (workout: Workout) in workout.exercises.contains { $0.loggedCount > 0 } }
+        guard let session, let newer = next.session, newer != session else { return false }
+        return logged(self) && !logged(next)
     }
 
     public func exercise(_ id: String?) -> Exercise? { exercises.first { $0.id == id } }
@@ -207,20 +216,23 @@ public struct PhoneState: Codable, Hashable, Sendable {
     public var haptics: Bool
     /// Set-time allowance formula constants synced from phone Settings.
     public var allowance: SetAllowance
+    /// For the Apple Health workout on the Watch. Missing in state saved by older versions.
+    public var sessions: SessionLog?
     /// Messages can overtake each other; the Watch ignores one older than what it has.
     public var sentAt = Date.distantPast
 
     public init(workout: Workout = Workout(), rest: RestSession = RestSession(), handled: [UUID] = [],
-                haptics: Bool = true, allowance: SetAllowance = .default) {
+                haptics: Bool = true, allowance: SetAllowance = .default, sessions: SessionLog? = nil) {
         self.workout = workout
         self.rest = rest
         self.handled = handled
         self.haptics = haptics
         self.allowance = allowance
+        self.sessions = sessions
     }
 
     private enum CodingKeys: String, CodingKey {
-        case workout, rest, handled, haptics, allowance, sentAt
+        case workout, rest, handled, haptics, allowance, sessions, sentAt
     }
 
     public init(from decoder: Decoder) throws {
@@ -230,6 +242,7 @@ public struct PhoneState: Codable, Hashable, Sendable {
         handled = try c.decode([UUID].self, forKey: .handled)
         haptics = try c.decode(Bool.self, forKey: .haptics)
         allowance = try c.decodeIfPresent(SetAllowance.self, forKey: .allowance) ?? .default
+        sessions = try c.decodeIfPresent(SessionLog.self, forKey: .sessions)
         sentAt = try c.decodeIfPresent(Date.self, forKey: .sentAt) ?? .distantPast
     }
 
@@ -244,7 +257,9 @@ public struct PhoneState: Codable, Hashable, Sendable {
             rest.togglePause(at: event.at)
             return
         }
-        switch workout.apply(event) {
+        let change = workout.apply(event)
+        noteSession(change, event)
+        switch change {
         case let .logged(key, label, seconds, loggedReps, loggedRepsL):
             // Counted from the tap, not from delivery. A late one never replaces a newer rest.
             if let running = rest.current, running.startedAt > event.at {
@@ -277,6 +292,17 @@ public struct PhoneState: Codable, Hashable, Sendable {
         case let .undone(key): rest.undoStart(key: key)
         case .picked, nil: break
         }
+    }
+
+    private mutating func noteSession(_ change: Workout.Change?, _ event: WatchEvent) {
+        var log = sessions ?? SessionLog()
+        switch change {
+        case let .logged(key, _, _, _, _), let .loggedFinal(key, _, _), let .warmedUp(key, _, _, _, _):
+            log.logged(key, id: event.id, at: event.at)
+        case let .undone(key): log.undone(key, at: event.at)
+        case .picked, nil: return
+        }
+        sessions = log
     }
 
     public func applying(_ events: [WatchEvent]) -> PhoneState {

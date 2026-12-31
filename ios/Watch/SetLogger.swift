@@ -40,8 +40,11 @@ struct SetLogger: View {
             if let warmupIndex {
                 warmupBody(index: warmupIndex, step: exercise.warmups[warmupIndex])
             } else {
-                Text(["Set \(next.index + 1)", next.row.weight].filter { !$0.isEmpty }.joined(separator: " · "))
-                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                HStack(spacing: 6) {
+                    Text(["Set \(next.index + 1)", next.row.weight].filter { !$0.isEmpty }.joined(separator: " · "))
+                        .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                    HeartRateLabel()
+                }
                 HStack(spacing: 4) {
                     step("minus", -1)
                     counters(sided: next.row.repsL != nil).frame(maxWidth: .infinity)
@@ -108,8 +111,11 @@ struct SetLogger: View {
                 .accessibilityLabel("Warm-up \(i + 1), \(done ? "done" : "pending")")
             }
         }
-        Text(step.label)
-            .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+        HStack(spacing: 6) {
+            Text(step.label)
+                .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+            HeartRateLabel()
+        }
         HStack(spacing: 4) {
             if index > 0 {
                 Button { phone.undoWarmup(exercise, step: index - 1) } label: {

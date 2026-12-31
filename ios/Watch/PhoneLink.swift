@@ -34,12 +34,18 @@ final class PhoneLink: NSObject, ObservableObject {
         if let demo = ProcessInfo.processInfo.environment["LIFTLOG_DEMO"] {
             isDemo = true
             state = .demo(demo)
+            WorkoutRecorder.shared.showDemo(demo == "warmup" ? nil : 128)
             return
         }
         #endif
         let saved = { (key: String) in UserDefaults.standard.data(forKey: key) }
         phone = WatchMessage.decode(PhoneState.self, from: saved(Self.phoneKey)) ?? PhoneState()
         outbox = WatchMessage.decode([WatchEvent].self, from: saved(Self.outboxKey)) ?? []
+        WorkoutRecorder.shared.onRunningChange = { [weak self] in
+            guard let self else { return }
+            haptics.update(state.rest, on: state.haptics)
+        }
+        WorkoutRecorder.shared.activate()
         refresh()
         WCSession.default.delegate = self
         WCSession.default.activate()
@@ -48,11 +54,21 @@ final class PhoneLink: NSObject, ObservableObject {
     func becameActive() {
         guard !isDemo else { return }
         isActive = true
+        WorkoutRecorder.shared.becameActive()
         haptics.update(state.rest, on: state.haptics)
         if WCSession.default.activationState == .activated {
             receive(WCSession.default.receivedApplicationContext)
             sync()
         }
+    }
+
+    /// The phone opened this app for a workout, perhaps with the screen off. Its state may already be here.
+    func wakeForWorkout() {
+        guard !isDemo else { return }
+        WorkoutRecorder.shared.wake()
+        guard WCSession.default.activationState == .activated else { return } // else activation does this
+        receive(WCSession.default.receivedApplicationContext)
+        sync()
     }
 
     func willResignActive() {
@@ -106,7 +122,8 @@ final class PhoneLink: NSObject, ObservableObject {
     private func sync() {
         guard WCSession.default.activationState == .activated else { return }
         let waiting = outbox
-        var message: [String: Any] = [WatchMessage.requestKey: "state"]
+        var message: [String: Any] = [WatchMessage.requestKey: "state",
+                                      WatchMessage.healthKey: WorkoutRecorder.shared.access == .allowed]
         message[WatchMessage.eventsKey] = waiting.isEmpty ? nil : WatchMessage.encode(waiting)
         #if DEBUG
         logger.info("sync reachable=\(WCSession.default.isReachable) outbox=\(waiting.count) exercises=\(self.state.workout.exercises.count)")
@@ -187,6 +204,7 @@ final class PhoneLink: NSObject, ObservableObject {
         guard !isDemo else { return }
         UserDefaults.standard.set(WatchMessage.encode(phone), forKey: Self.phoneKey)
         UserDefaults.standard.set(WatchMessage.encode(outbox), forKey: Self.outboxKey)
+        WorkoutRecorder.shared.update(state.sessions ?? SessionLog())
         haptics.update(state.rest, on: state.haptics)
         ComplicationStore.save(ComplicationState(rest: state.rest.current, exercise: state.workout.currentExercise?.name))
         #if DEBUG

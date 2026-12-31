@@ -71,6 +71,8 @@ public enum WatchMessage {
     /// All events the phone has not confirmed, oldest first, so their order survives retries.
     public static let eventsKey = "events"
     public static let requestKey = "request"
+    /// Whether the Watch may save workouts to Apple Health, so the phone knows if opening it for one is useful.
+    public static let healthKey = "health"
     /// WatchConnectivity refuses messages over 65,536 bytes.
     static let maxBytes = 60_000
 

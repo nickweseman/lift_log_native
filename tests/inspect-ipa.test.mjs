@@ -183,7 +183,9 @@ function buildMachO({ cputype = 0x0100000c, cpusubtype = 0, entitlementsXml = nu
 
 function makeFixtureFiles({
   phoneOnly = false,
-  signed = false,
+  signed = !phoneOnly, // CI signs the full IPA ad hoc (scripts/adhoc-sign.sh), never the phone-only one
+  phoneHealthKit = true,
+  watchHealthKit = true,
   watchAppGroups = ['group.com.nickweseman.liftlog'],
   complicationAppGroups = ['group.com.nickweseman.liftlog'],
   phonePlist = {},
@@ -197,7 +199,11 @@ function makeFixtureFiles({
   extraFiles = [],
   omitPaths = [],
 } = {}) {
-  const entXml = (groups) => (groups ? toXmlPlist({ 'com.apple.security.application-groups': groups }) : toXmlPlist({}));
+  const entXml = (groups, health = false) => toXmlPlist({
+    ...(groups ? { 'com.apple.security.application-groups': groups } : {}),
+    ...(health ? { 'com.apple.developer.healthkit': true } : {}),
+  });
+  const healthTexts = { NSHealthShareUsageDescription: 'Shows heart rate.', NSHealthUpdateUsageDescription: 'Saves workouts.' };
   const files = new Map([
     [`${APP}/Info.plist`, toBinaryPlist({
       CFBundleIdentifier: 'com.nickweseman.liftlog',
@@ -215,9 +221,10 @@ function makeFixtureFiles({
       NSAppTransportSecurity: { NSAllowsLocalNetworking: true },
       NSSupportsLiveActivities: true,
       LiftLogBuild: 'f381010',
+      ...healthTexts,
       ...phonePlist,
     })],
-    [`${APP}/LiftLog`, buildMachO({ entitlementsXml: signed ? toXmlPlist({}) : null, ...phoneMachO })],
+    [`${APP}/LiftLog`, buildMachO({ entitlementsXml: signed ? entXml(null, phoneHealthKit) : null, ...phoneMachO })],
     [`${WIDGET}/Info.plist`, toBinaryPlist({
       CFBundleIdentifier: 'com.nickweseman.liftlog.widget',
       CFBundleDisplayName: 'Lift Log',
@@ -264,11 +271,12 @@ function makeFixtureFiles({
       MinimumOSVersion: '27.0',
       WKApplication: true,
       WKCompanionAppBundleIdentifier: 'com.nickweseman.liftlog',
-      WKBackgroundModes: ['physical-therapy'],
+      WKBackgroundModes: ['physical-therapy', 'workout-processing'],
+      ...healthTexts,
       ...watchPlist,
     }));
     files.set(`${WATCH}/LiftLogWatch`, buildMachO({
-      entitlementsXml: signed ? entXml(watchAppGroups) : null,
+      entitlementsXml: signed ? entXml(watchAppGroups, watchHealthKit) : null,
       ...watchMachO,
     }));
     files.set(`${COMPLICATION}/Info.plist`, toBinaryPlist({
@@ -321,15 +329,28 @@ test('parsers: binary plist, XML plist, Mach-O entitlements, and project.yml App
 
   const specEnts = parseProjectEntitlements(readFileSync(path.join(ROOT, 'project.yml'), 'utf8'));
   assert.deepEqual(specEnts.LiftLogWatch.properties['com.apple.security.application-groups'], ['group.com.nickweseman.liftlog']);
+  assert.equal(specEnts.LiftLog.properties['com.apple.developer.healthkit'], true);
+  assert.equal(specEnts.LiftLogWatch.properties['com.apple.developer.healthkit'], true);
   assert.deepEqual(specEnts.LiftLogComplication.properties['com.apple.security.application-groups'], ['group.com.nickweseman.liftlog']);
 });
 
-test('full unsigned IPA passes all static assertions (including project.yml App Groups)', () => {
+test('full IPA as CI signs it passes all static assertions, HealthKit included', () => {
   withTempIpa(makeFixtureFiles(), (ipaPath) => {
     const res = inspectIpa(ipaPath, { expectedBuildSha: 'f381010' });
     assert.equal(res.passed, true, formatReport(res));
-    assert.equal(res.failedCount, 0);
+    for (const name of ['phone', 'watch']) {
+      assert.ok(res.assertions.some((a) => a.name === `entitlement: ${name} HealthKit (embedded)` && a.ok));
+    }
   });
+});
+
+test('HealthKit must be embedded in the phone and Watch executables, not only declared in project.yml', () => {
+  const failures = (options) => withTempIpa(makeFixtureFiles(options), (ipaPath) =>
+    inspectIpa(ipaPath, { expectedBuildSha: 'f381010' }).failedNames);
+  assert.deepEqual(failures({ signed: false }), ['entitlement: phone HealthKit (embedded)', 'entitlement: watch HealthKit (embedded)']);
+  assert.deepEqual(failures({ watchHealthKit: false }), ['entitlement: watch HealthKit (embedded)']);
+  assert.deepEqual(failures({ phoneHealthKit: false }), ['entitlement: phone HealthKit (embedded)']);
+  assert.deepEqual(failures({ watchPlist: { NSHealthShareUsageDescription: '' } }), ['watch NSHealthShareUsageDescription']);
 });
 
 test('full signed IPA verifies embedded Mach-O App Groups entitlements directly', () => {
@@ -401,6 +422,7 @@ test('fails with named assertions on missing Live Activities, background modes, 
 
 test('fails with named assertions when unsigned IPA lacks App Groups in project.yml or contains provisioning profile', () => {
   withTempIpa(makeFixtureFiles({
+    signed: false,
     extraFiles: [[`${APP}/embedded.mobileprovision`, 'mock-profile']],
   }), (ipaPath, dir) => {
     const brokenSpec = path.join(dir, 'project.yml');

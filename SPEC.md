@@ -345,3 +345,11 @@ content: exercise name + countdown/overtime only".
 - A notification at zero with Log set and +30s. Overtime keeps counting regardless.
 - Shortcuts actions "Log set" and "Start rest timer".
 - A phone-only IPA (same code and bundle ID, no Watch app) for SideStore, which can refresh itself on the phone.
+
+## Revision 6 (2026-12-31): Apple Health workout and heart rate (issue #24)
+
+Replaces "HealthKit out" and "HealthKit writes" under Out of scope.
+
+- The Watch app records each session as one Apple Health strength workout (time, heart rate, active energy), from the
+  first logged warm-up until the workout is finished, and shows the live heart rate small and gray.
+- Without permission or entitlement the app works as before, without heart rate.

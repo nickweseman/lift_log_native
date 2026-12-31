@@ -33,10 +33,12 @@ jobs:
           set -o pipefail
           mkdir -p build/ipa/Payload
           cp -R build/LiftLog.xcarchive/Products/Applications/LiftLog.app build/ipa/Payload/
+          bash scripts/adhoc-sign.sh build/ipa/Payload/LiftLog.app
           (cd build/ipa && zip -qry ../LiftLog.ipa Payload)
           node scripts/inspect-ipa.mjs build/LiftLog.ipa "${HEAD_SHA::7}" | tee build/ipa-report.txt
           # Fallback in case the signing tool or the Watch rejects the complication
           rm -r build/ipa/Payload/LiftLog.app/Watch/LiftLogWatch.app/PlugIns
+          bash scripts/adhoc-sign.sh build/ipa/Payload/LiftLog.app
           (cd build/ipa && zip -qry ../LiftLog-no-complication.ipa Payload)
       - name: Phone-only build for SideStore (no Watch app)
         timeout-minutes: 10

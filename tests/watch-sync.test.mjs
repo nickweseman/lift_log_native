@@ -181,3 +181,17 @@ test('togglePause Watch events are safely ignored by web workout sync without mu
   assert.deepEqual(loggedReps(app, 't1'), []);
   assert.deepEqual(app.json('native.pending'), []);
 });
+
+test('the Watch hears that the session finished before it sees the next, empty one', async () => {
+  const app = await loadApp();
+  app.run("openEx('t1'); toggle('t1', 0)");
+  await settle();
+  const before = seen(app).session;
+  assert.equal(before, app.json('state.session.date'));
+  app.run('finish(); finish()'); // the second finds nothing to finish
+  await settle();
+  assert.equal(app.calls('finishSession').length, 1);
+  assert.equal(seen(app).exercises.find((e) => e.id === 't1').sets.some((r) => r.logged), false);
+  const names = app.json('Capacitor.Plugins.LiftLogNative.calls.map((c) => c[0])');
+  assert.ok(names.indexOf('finishSession') < names.lastIndexOf('setWorkout'));
+});

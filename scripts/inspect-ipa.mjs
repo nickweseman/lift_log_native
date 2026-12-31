@@ -246,7 +246,14 @@ export function inspectIpa(ipaPath, {
   if (!phoneOnly && plists.watch) {
     checkEq('watch WKApplication enabled', plists.watch.WKApplication, true);
     checkEq('watch companion bundle ID', plists.watch.WKCompanionAppBundleIdentifier, 'com.nickweseman.liftlog');
-    checkEq('entitlement/capability: watch background modes', plists.watch.WKBackgroundModes, ['physical-therapy']);
+    checkEq('entitlement/capability: watch background modes', plists.watch.WKBackgroundModes, ['physical-therapy', 'workout-processing']);
+  }
+  // Asking for Health access without these texts crashes the app.
+  for (const name of phoneOnly ? [] : ['phone', 'watch']) {
+    if (!plists[name]) continue;
+    for (const key of ['NSHealthShareUsageDescription', 'NSHealthUpdateUsageDescription']) {
+      checkMatch(`${name} ${key}`, plists[name][key], /\S/, 'non-empty text');
+    }
   }
 
   if (!phoneOnly && plists.complication) {
@@ -261,6 +268,10 @@ export function inspectIpa(ipaPath, {
   const anyEmbeddedEnt = Object.values(embeddedEntitlements).some(Boolean);
 
   if (!phoneOnly) {
+    // Read from the executables themselves: project.yml alone does not prove what is in the IPA.
+    for (const name of ['phone', 'watch']) {
+      checkEq(`entitlement: ${name} HealthKit (embedded)`, embeddedEntitlements[name]?.entitlements?.['com.apple.developer.healthkit'] ?? null, true);
+    }
     if (anyCodeSigned || anyEmbeddedEnt) {
       for (const targetName of ['watch', 'complication']) {
         const found = embeddedEntitlements[targetName];

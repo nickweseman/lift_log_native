@@ -1,4 +1,5 @@
 import Foundation
+import HealthKit
 import LiftLogCore
 #if DEBUG
 import os
@@ -20,6 +21,12 @@ final class WatchLink: NSObject {
     private(set) var journal: WatchJournal
     /// As last sent by the page, without pending events.
     private var workout: Workout
+    /// Which session is open, for the Apple Health workout on the Watch.
+    private(set) var sessions: SessionLog {
+        didSet { if oldValue.open == nil, sessions.open != nil { opensWorkout = true } }
+    }
+    private var opensWorkout = false
+    private let health = HKHealthStore()
     private var lastSent: PhoneState?
     private(set) var lastFromWatch: Date?
     private var background = UIBackgroundTaskIdentifier.invalid
@@ -27,11 +34,12 @@ final class WatchLink: NSObject {
     private let logger = Logger(subsystem: "com.nickweseman.liftlog", category: "phone")
     #endif
 
-    private static let journalKey = "watchJournal", workoutKey = "workout"
+    private static let journalKey = "watchJournal", workoutKey = "workout", sessionsKey = "sessions", healthKey = "watchHealth"
 
     override init() {
         journal = Self.load(Self.journalKey) ?? WatchJournal()
         workout = Self.load(Self.workoutKey) ?? Workout()
+        sessions = Self.load(Self.sessionsKey) ?? SessionLog()
     }
 
     private static func load<T: Decodable>(_ key: String) -> T? {
@@ -41,6 +49,7 @@ final class WatchLink: NSObject {
     private func save() {
         UserDefaults.standard.set(WatchMessage.encode(journal), forKey: Self.journalKey)
         UserDefaults.standard.set(WatchMessage.encode(workout), forKey: Self.workoutKey)
+        UserDefaults.standard.set(WatchMessage.encode(sessions), forKey: Self.sessionsKey)
     }
 
     func activate() {
@@ -61,7 +70,7 @@ final class WatchLink: NSObject {
     private func state(rest: RestSession) -> PhoneState {
         let shown = PhoneState(workout: workout, allowance: Settings.allowance).applying(journal.pending)
         return PhoneState(workout: shown.workout, rest: rest, handled: journal.handled,
-                          haptics: Settings.haptics, allowance: Settings.allowance)
+                          haptics: Settings.haptics, allowance: Settings.allowance, sessions: sessions)
     }
 
     // MARK: To the Watch
@@ -85,6 +94,7 @@ final class WatchLink: NSObject {
         do {
             try WCSession.default.updateApplicationContext(message)
             lastSent = next
+            openWorkoutOnWatch()
             #if DEBUG
             logger.info("updateApplicationContext ok exercises=\(next.workout.exercises.count) reachable=\(WCSession.default.isReachable)")
             #endif
@@ -94,6 +104,19 @@ final class WatchLink: NSObject {
             #endif
         }
         if WCSession.default.isReachable { WCSession.default.sendMessage(message, replyHandler: nil, errorHandler: { _ in }) }
+    }
+
+    /// A session that began with this app: wakes the Watch app, which may not start a workout from the background
+    /// by itself. Does nothing there if it is already recording.
+    private func openWorkoutOnWatch() {
+        guard opensWorkout else { return }
+        opensWorkout = false
+        guard sessions.open != nil, HKHealthStore.isHealthDataAvailable(),
+              UserDefaults.standard.bool(forKey: Self.healthKey) else { return }
+        let configuration = HKWorkoutConfiguration()
+        configuration.activityType = .traditionalStrengthTraining
+        configuration.locationType = .indoor
+        health.startWatchApp(with: configuration) { _, _ in }
     }
 
     private func message(_ state: PhoneState) -> [String: Any]? {
@@ -111,11 +134,29 @@ final class WatchLink: NSObject {
     // MARK: From the web page
 
     func setWorkout(_ workout: Workout, applied: Set<UUID>) {
+        if self.workout.wasFinishedElsewhere(comparedTo: workout) { sessions.finish(at: .now) }
         self.workout = workout
         journal.confirm(applied)
         save()
         send(currentRest())
         if journal.pending.isEmpty { endBackground() }
+    }
+
+    /// A set or warm-up checked or unchecked on the page. Call before changing the timer, which sends the state.
+    func noteLogged(_ key: String) {
+        guard SessionLog.isSet(key) else { return }
+        sessions.logged(key, id: UUID(), at: .now)
+        save()
+    }
+
+    func noteUndone(_ key: String) {
+        sessions.undone(key, at: .now)
+        save()
+    }
+
+    func finishSession() {
+        sessions.finish(at: .now)
+        save()
     }
 
     /// Today's workout including events the page has not saved yet.
@@ -128,6 +169,7 @@ final class WatchLink: NSObject {
         let new = events.filter { journal.accept($0) }
         guard !new.isEmpty else { return }
         new.forEach { next.apply($0) }
+        sessions = next.sessions ?? sessions
         save()
         if new.contains(where: { $0.kind.affectsWorkout }) {
             beginBackground()
@@ -157,6 +199,7 @@ final class WatchLink: NSObject {
         logger.info("handle watch msg hasReply=\(message.reply != nil) hasReq=\(message.values[WatchMessage.requestKey] != nil) events=\(events.count)")
         #endif
         lastFromWatch = events.last?.at ?? lastFromWatch
+        if let health = message.values[WatchMessage.healthKey] as? Bool { UserDefaults.standard.set(health, forKey: Self.healthKey) }
         receive(events)
         if !events.isEmpty { await settleActivity() }
         if let reply = message.reply {

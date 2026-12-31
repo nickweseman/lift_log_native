@@ -86,6 +86,25 @@ Allow notifications when Lift Log asks, at the first rest.
 | 27 | Shortcuts app: run Lift Log's **Log set**, then **Start rest timer** | "Logged …", then a running rest | F4 |
 | 28 | Put one of them on a Watch face (`docs/sidestore.md`, last section) and tap it | The same | F4 |
 
+## Part 4: heart rate and Apple Health (Watch app build only)
+
+Do this at the start of a real workout. Do not start Apple's Workout app: the Watch runs one workout at a time.
+
+| # | Do this | Expect |
+| --- | --- | --- |
+| 29 | Before logging anything, open Lift Log on the Watch, tap the exercise name, scroll to the end of the list | "Apple Health: asks at the first set" |
+| 30 | Watch: tick the first warm-up | A Health permission screen for Lift Log. Turn everything on. **No screen, and the list now ends with "Apple Health: not available in this install"** means WatchBridge dropped the HealthKit entitlement: stop this part and report that text. The rest of the app still works |
+| 31 | Look beside the set's weight | A small gray heart with `--`, then a number within about 30 seconds; compare it with your pulse |
+| 32 | Pause the rest for a minute | The heart rate keeps updating |
+| 33 | Lower the wrist, raise it again | Lift Log is still on screen; a rest that ends taps the wrist |
+| 34 | Turn up to the Smart Stack during a rest | Where Lift Log's card is, and that no Apple Workout card is there |
+| 35 | Phone: **Save & finish this session** | The heart disappears from the Watch within a few seconds, or when Lift Log is next opened there |
+| 36 | iPhone: Fitness → Sessions, and Health → Browse → Activity → Workouts | Exactly **one** Traditional Strength Training from Lift Log, as long as the session, with a heart rate graph and active calories |
+| 37 | iPhone: Fitness → the Activity rings, before and after | Move and Exercise went up |
+| 38 | Another day: start by ticking a warm-up on the **phone**, Watch app closed | Lift Log opens on the Watch and the heart appears |
+
+Changed your mind about access: iPhone → Health → profile picture → Apps → Lift Log (or Watch → Settings → Health).
+
 ## Report back
 
 For each number: pass, or one line on what happened instead (a screenshot helps). Also the number of sideloaded apps

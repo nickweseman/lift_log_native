@@ -34,6 +34,12 @@ jobs:
           WORKFLOW_RUN_SHA: ${{ github.event.workflow_run.head_sha }}
           WORKFLOW_RUN_CONCLUSION: ${{ github.event.workflow_run.conclusion }}
         run: node scripts/resolve-ipa-artifact.mjs
+      # A push is inspected before its own IPA exists, so the IPA found may be older: use the rules of its commit.
+      - uses: actions/checkout@v7
+        if: steps.artifact.outputs.found == 'true'
+        with:
+          ref: ${{ steps.artifact.outputs.head_sha_full }}
+          path: ipa-source
       - name: Download IPA artifacts
         id: download
         if: steps.artifact.outputs.found == 'true'
@@ -77,13 +83,13 @@ jobs:
         if: steps.download.outputs.has_full_ipa == 'true'
         run: |
           set -o pipefail
-          node scripts/inspect-ipa.mjs build/ipa-inspect/full/LiftLog.ipa "${{ steps.artifact.outputs.head_sha }}" \
+          node ipa-source/scripts/inspect-ipa.mjs build/ipa-inspect/full/LiftLog.ipa "${{ steps.artifact.outputs.head_sha }}" \
             --json build/ipa-inspect/full-report.json | tee build/ipa-inspect/full-report.txt
       - name: Static inspect phone-only IPA (LiftLog-phone-only.ipa)
         if: success() && steps.download.outputs.has_phone_only_ipa == 'true'
         run: |
           set -o pipefail
-          node scripts/inspect-ipa.mjs build/ipa-inspect/phone-only/LiftLog-phone-only.ipa "${{ steps.artifact.outputs.head_sha }}" \
+          node ipa-source/scripts/inspect-ipa.mjs build/ipa-inspect/phone-only/LiftLog-phone-only.ipa "${{ steps.artifact.outputs.head_sha }}" \
             --phone-only --json build/ipa-inspect/phone-only-report.json | tee build/ipa-inspect/phone-only-report.txt
       - name: Publish inspection summary
         if: always()
