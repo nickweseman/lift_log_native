@@ -3,41 +3,75 @@ import AppIntents
 import LiftLogCore
 import SwiftUI
 
-/// How the flip at zero works:
-/// - `Text(date, style: .timer)` is drawn by the system: down to the date, then up from it.
-/// - `ContentState.isOvertime` flips from false -> true at zero when the app is awake (foreground or
-///   within its short background task window) or on the next wake, guaranteeing a distinct ContentState
-///   so ActivityKit re-renders in red. `staleDate` is also set to zero as a secondary hint for longer
-///   suspended rests, though iOS evaluates `staleDate` lazily.
+/// How phase transitions work:
+/// - `ContentState.phase` flips `.resting -> .allowance -> .overtime` when the app is awake (foreground
+///   or within its short background task window) or on the next wake, guaranteeing a distinct ContentState
+///   so ActivityKit re-renders green -> amber -> red. `staleDate` is set to the next boundary as a secondary
+///   hint for longer suspended rests, though iOS evaluates `staleDate` lazily and supports only one `staleDate`
+///   per update (so suspended rests cannot recolor at the second boundary until the app wakes).
+/// - Watch Smart Stack uses `Text(timerInterval:...)` instead of `style: .timer` (expected to stay locked to
+///   exact `m:ss` / `+m:ss` rather than relative prose on watchOS, subject to on-wrist verification) and pairs
+///   each countdown phase with its subsequent phase interval(s) so exact `m:ss` allowance and red `+m:ss`
+///   overtime keep ticking across boundaries even when the phone app stays suspended.
 struct RestFace {
+    static let restColor = Color(red: 0.73, green: 0.98, blue: 0.47)
+    static let allowanceColor = Color(red: 1.0, green: 0.78, blue: 0.24)
+    static let overtimeColor = Color(red: 1.0, green: 0.35, blue: 0.37)
+
     let timer: RestTimer
     let banked: TimeInterval
     let next: NextSet?
-    let isOver: Bool
+    let phase: RestPhase
 
     init(_ state: RestActivityAttributes.ContentState, isStale: Bool) {
         timer = state.timer
         banked = state.banked
         next = state.next
-        isOver = state.isOvertime || timer.isOver(at: .now) || (isStale && timer.pausedAt == nil)
+        let computed = timer.phase(at: .now)
+        if timer.pausedAt != nil {
+            phase = max(state.phase, computed)
+        } else if isStale {
+            let minStale: RestPhase = (state.phase == .resting && timer.allowanceSeconds > 0) ? .allowance : .overtime
+            phase = max(computed, minStale)
+        } else {
+            phase = max(state.phase, computed)
+        }
     }
 
-    static let restColor = Color(red: 0.73, green: 0.98, blue: 0.47)
-    static let overtimeColor = Color(red: 1, green: 0.35, blue: 0.37)
-
+    var isOver: Bool { phase == .overtime }
+    var isAllowance: Bool { phase == .allowance }
     var isPaused: Bool { timer.pausedAt != nil }
-    var color: Color { isOver ? Self.overtimeColor : Self.restColor }
-    var background: Color { isOver ? Color(red: 0.23, green: 0.07, blue: 0.08) : .black }
 
+    var color: Color {
+        switch phase {
+        case .resting: Self.restColor
+        case .allowance: Self.allowanceColor
+        case .overtime: Self.overtimeColor
+        }
+    }
+
+    var background: Color {
+        switch phase {
+        case .resting: .black
+        case .allowance: Color(red: 0.24, green: 0.17, blue: 0.03)
+        case .overtime: Color(red: 0.23, green: 0.07, blue: 0.08)
+        }
+    }
+
+    /// iPhone Lock Screen and Dynamic Island timer text (exact `m:ss` / `+m:ss`).
     var time: some View {
         Group {
             if let pausedAt = timer.pausedAt {
-                Text((isOver ? "+" : "")
-                    + clockText(isOver ? timer.overtime(at: pausedAt) : timer.remaining(at: pausedAt).rounded(.up)))
-            } else if isOver {
-                Text("+\(timer.endsAt, style: .timer)")
+                Text(pausedClockText(at: pausedAt))
             } else {
-                Text(timer.endsAt, style: .timer)
+                switch phase {
+                case .resting:
+                    Text(timer.endsAt, style: .timer)
+                case .allowance:
+                    Text(timer.overtimeStartsAt, style: .timer)
+                case .overtime:
+                    Text("+\(timer.overtimeStartsAt, style: .timer)")
+                }
             }
         }
         .monospacedDigit()
@@ -46,42 +80,83 @@ struct RestFace {
         .foregroundStyle(color)
     }
 
-    /// Watch Smart Stack timer text. Uses `Text(timerInterval:...)` instead of `style: .timer`, which is
-    /// expected to keep digital `m:ss` / `+m:ss` formatting instead of relative prose ("<1 min...",
-    /// "1 minute") on watchOS (to be confirmed on wrist). Phone Lock Screen and Dynamic Island keep `time`.
-    ///
-    /// In the resting state (`!isOver && !isPaused`), both the countdown (`startedAt...endsAt`) and a
-    /// compact system-driven overtime count-up (`endsAt...endsAt+4h`) are rendered. Because a bounded
-    /// `countsDown: true` interval clamps at `0:00` at `endsAt`, pairing it with the overtime interval
-    /// ensures exact `+m:ss` overtime ticks from zero onward even if the phone app is suspended past
-    /// iOS's ~25-30s background task grant and `staleDate` has not re-rendered the red `isOver` layout yet.
+    /// iPhone Lock Screen timer text. In `.allowance`, pairs the bounded amber allowance countdown with a
+    /// red `Overtime +m:ss` count-up so a suspended Lock Screen never counts up in amber without `+`.
+    var lockScreenTime: some View {
+        Group {
+            if phase == .allowance, timer.pausedAt == nil {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(timerInterval: timer.watchTimerInterval(for: .allowance), pauseTime: nil, countsDown: true, showsHours: false)
+                        .font(.system(size: 34, weight: .bold))
+                        .foregroundStyle(Self.allowanceColor)
+                    Text("Overtime +\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
+                        .font(.system(size: 12, weight: .semibold))
+                        .minimumScaleFactor(0.75)
+                        .foregroundStyle(Self.overtimeColor)
+                }
+                .monospacedDigit()
+                .multilineTextAlignment(.trailing)
+                .lineLimit(1)
+            } else {
+                time.font(.system(size: 40, weight: .bold))
+            }
+        }
+    }
+
+    /// Watch Smart Stack timer text. Uses `Text(timerInterval:...)` instead of `style: .timer` (expected to
+    /// keep digital `m:ss` / `+m:ss` instead of relative prose on watchOS, to be confirmed on wrist).
+    /// Because a bounded `countsDown: true` interval clamps at `0:00` at its upper bound, resting and
+    /// allowance states render the subsequent phase interval(s) inline so exact allowance and red `+m:ss`
+    /// overtime continue ticking across phase boundaries even while the phone app is suspended.
     var watchTime: some View {
         Group {
             if let pausedAt = timer.pausedAt {
-                Text((isOver ? "+" : "")
-                    + clockText(isOver ? timer.overtime(at: pausedAt) : timer.remaining(at: pausedAt).rounded(.up)))
+                Text(pausedClockText(at: pausedAt))
                     .font(.system(size: 28, weight: .bold))
                     .minimumScaleFactor(0.55)
                     .foregroundStyle(color)
                     .frame(maxWidth: 82, alignment: .trailing)
-            } else if isOver {
-                Text("+\(timerInterval: timer.watchTimerInterval(isOver: true), pauseTime: nil, countsDown: false, showsHours: false)")
+            } else if phase == .overtime {
+                Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
                     .font(.system(size: 28, weight: .bold))
                     .minimumScaleFactor(0.55)
-                    .foregroundStyle(color)
+                    .foregroundStyle(Self.overtimeColor)
                     .frame(maxWidth: 82, alignment: .trailing)
+            } else if phase == .allowance {
+                VStack(alignment: .trailing, spacing: -2.5) {
+                    Text(timerInterval: timer.watchTimerInterval(for: .allowance), pauseTime: nil, countsDown: true, showsHours: false)
+                        .font(.system(size: 17, weight: .bold))
+                        .minimumScaleFactor(0.6)
+                        .foregroundStyle(Self.allowanceColor)
+                    Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
+                        .font(.system(size: 10, weight: .semibold))
+                        .minimumScaleFactor(0.7)
+                        .foregroundStyle(Self.overtimeColor.opacity(0.9))
+                }
+                .frame(maxWidth: 68, alignment: .trailing)
             } else {
                 VStack(alignment: .trailing, spacing: -2.5) {
-                    Text(timerInterval: timer.watchTimerInterval(isOver: false), pauseTime: nil, countsDown: true, showsHours: false)
+                    Text(timerInterval: timer.watchTimerInterval(for: .resting), pauseTime: nil, countsDown: true, showsHours: false)
                         .font(.system(size: 17, weight: .bold))
                         .minimumScaleFactor(0.6)
                         .foregroundStyle(Self.restColor)
-                    Text("+\(timerInterval: timer.watchTimerInterval(isOver: true), pauseTime: nil, countsDown: false, showsHours: false)")
+                    if timer.allowanceSeconds > 0 {
+                        HStack(spacing: 4) {
+                            Text(timerInterval: timer.watchTimerInterval(for: .allowance), pauseTime: nil, countsDown: true, showsHours: false)
+                                .foregroundStyle(Self.allowanceColor)
+                            Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
+                                .foregroundStyle(Self.overtimeColor.opacity(0.9))
+                        }
                         .font(.system(size: 10, weight: .semibold))
-                        .minimumScaleFactor(0.7)
-                        .foregroundStyle(Self.overtimeColor.opacity(0.85))
+                        .minimumScaleFactor(0.65)
+                    } else {
+                        Text("+\(timerInterval: timer.watchTimerInterval(for: .overtime), pauseTime: nil, countsDown: false, showsHours: false)")
+                            .font(.system(size: 10, weight: .semibold))
+                            .minimumScaleFactor(0.7)
+                            .foregroundStyle(Self.overtimeColor.opacity(0.9))
+                    }
                 }
-                .frame(maxWidth: 68, alignment: .trailing)
+                .frame(maxWidth: 74, alignment: .trailing)
             }
         }
         .monospacedDigit()
@@ -89,18 +164,29 @@ struct RestFace {
         .lineLimit(1)
     }
 
-    var status: String {
-        if isPaused { return "Paused" }
-        if isOver { return "OVERTIME" }
-        return timer.kind == .warmup ? "Warm-up rest" : "Rest"
+    private func pausedClockText(at pausedAt: Date) -> String {
+        switch phase {
+        case .resting: clockText(timer.remaining(at: pausedAt).rounded(.up))
+        case .allowance: clockText(timer.allowanceRemaining(at: pausedAt).rounded(.up))
+        case .overtime: "+" + clockText(timer.overtime(at: pausedAt))
+        }
     }
 
-    /// Session overtime, small. While a working rest is over it counts up along with it.
+    var status: String {
+        if isPaused { return "Paused" }
+        switch phase {
+        case .resting: return timer.kind == .warmup ? "Warm-up rest" : "Rest"
+        case .allowance: return timer.kind == .warmup ? "Warm-up · Set time" : "Set time"
+        case .overtime: return "OVERTIME"
+        }
+    }
+
+    /// Session overtime, small. Counts up only once past target + allowance for working sets.
     var total: some View {
         HStack(spacing: 4) {
             Text("Session overtime")
-            if isOver, timer.kind == .working, !isPaused {
-                Text(timer.endsAt.addingTimeInterval(-banked), style: .timer).frame(maxWidth: 60, alignment: .leading)
+            if phase == .overtime, timer.kind == .working, !isPaused {
+                Text(timer.overtimeStartsAt.addingTimeInterval(-banked), style: .timer).frame(maxWidth: 60, alignment: .leading)
             } else {
                 Text(clockText(banked + (timer.kind == .working ? timer.pausedAt.map(timer.overtime) ?? 0 : 0)))
             }
@@ -124,7 +210,7 @@ struct LockScreenRest: View {
                     rest.total
                 }
                 Spacer()
-                rest.time.font(.system(size: 40, weight: .bold)).frame(maxWidth: 150, alignment: .trailing)
+                rest.lockScreenTime.frame(maxWidth: 155, alignment: .trailing)
             }
             RestControls(rest: rest)
         }
@@ -186,7 +272,7 @@ struct SmartStackRest: View {
                     }
                     button(AdjustRepsIntent(1), "More reps", width: 28) { Image(systemName: "plus") }
                 }
-                if rest.isOver, !rest.isPaused {
+                if rest.phase != .resting, !rest.isPaused {
                     button(ExtendRestIntent(), "Add 30 seconds", width: side) { Text("+30") }
                 } else {
                     button(TogglePauseIntent(), rest.isPaused ? "Resume" : "Pause", width: side) { Image(systemName: rest.isPaused ? "play.fill" : "pause.fill") }

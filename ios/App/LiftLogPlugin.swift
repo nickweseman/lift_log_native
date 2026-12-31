@@ -9,7 +9,7 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
     let jsName = "LiftLogNative"
     let pluginMethods: [CAPPluginMethod] = [
         "getState", "startRest", "stopForFinalSet", "undoRest", "togglePause", "shorten", "extend", "stop", "finishSession",
-        "setWorkout", "setHaptics", "setServer", "setCode", "sync", "shareFile",
+        "setAllowance", "setAllowanceConfig", "setWorkout", "setHaptics", "setServer", "setCode", "sync", "shareFile",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
     override func load() {
@@ -39,12 +39,39 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
         guard let key = call.getString("key"), let label = call.getString("label"),
               let kind = call.getString("kind").flatMap(RestKind.init), let seconds = call.getDouble("seconds"),
               (1...3600).contains(seconds) else { return call.reject("Bad rest") }
-        change(call, tap: true) { $0.start(key: key, label: label, kind: kind, seconds: seconds, at: .now) }
+        let allowance = max(0, call.getDouble("allowance") ?? 0)
+        let allowanceReps = call.getInt("allowanceReps").map { max(0, $0) }
+        let previousAllowance = call.getDouble("previousAllowance").map { max(0, $0) }
+        change(call, tap: true) {
+            $0.start(key: key, label: label, kind: kind, seconds: seconds,
+                     allowanceSeconds: allowance, allowanceReps: allowanceReps,
+                     previousAllowance: previousAllowance, at: .now)
+        }
     }
 
     @objc func stopForFinalSet(_ call: CAPPluginCall) {
         let key = call.getString("key") ?? ""
-        change(call, tap: true) { $0.stopForFinalSet(key: key, at: .now) }
+        let previousAllowance = call.getDouble("previousAllowance").map { max(0, $0) }
+        change(call, tap: true) { $0.stopForFinalSet(key: key, previousAllowance: previousAllowance, at: .now) }
+    }
+
+    @objc func setAllowance(_ call: CAPPluginCall) {
+        guard let seconds = call.getDouble("seconds"), seconds >= 0, seconds <= 3600 else {
+            return call.reject("Bad allowance")
+        }
+        let reps = call.getInt("reps").map { max(0, $0) }
+        change(call) { $0.setAllowance(seconds, reps: reps) }
+    }
+
+    @objc func setAllowanceConfig(_ call: CAPPluginCall) {
+        let requestedSetup = call.getDouble("setup")
+        let requestedPerRep = call.getDouble("perRep")
+        onMain {
+            let setup = requestedSetup ?? Settings.allowanceSetup
+            let perRep = requestedPerRep ?? Settings.allowancePerRep
+            RestController.shared.setAllowanceConfig(setup: setup, perRep: perRep)
+            call.resolve(RestController.shared.webState)
+        }
     }
 
     @objc func undoRest(_ call: CAPPluginCall) {

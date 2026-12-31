@@ -2,7 +2,16 @@
 // Loaded after the web app's screens and before main.js (which draws the first screen).
 // A marker missing after `npm run web:sync` fails tests/native-ui.test.mjs.
 
-let native = { timer: null, banked: 0, haptics: true, watch: {}, pending: [], ...nativeBoot.state };
+let native = {
+  timer: null,
+  banked: 0,
+  haptics: true,
+  allowanceSetup: ALLOWANCE_SETUP_DEFAULT,
+  allowancePerRep: ALLOWANCE_PER_REP_DEFAULT,
+  watch: {},
+  pending: [],
+  ...nativeBoot.state,
+};
 
 function addBefore(html, marker, addition) {
   const at = html.indexOf(marker);
@@ -34,28 +43,31 @@ async function nativeRun(method, options) {
 
 // ---- Rest bar ----
 
-let restWasOver = null;
+let restPhase = null;
 
 function drawRestBar() {
   const bar = $('restbar');
   if (!bar) return;
   document.body.classList[native.timer ? 'add' : 'remove']('resting');
   if (!native.timer) {
-    restWasOver = null;
+    restPhase = null;
     bar.innerHTML = '';
     return;
   }
   const t = native.timer,
     d = restDisplay(t, native.banked);
-  restWasOver = d.over;
-  bar.innerHTML = `<div class="restbox ${d.over ? 'over' : ''}"><div class="restcopy"><span class="restlabel">${esc(t.label)}${t.kind === 'warmup' ? ' · warm-up' : ''}</span><strong class="resttime" id="restTime" role="timer">${d.text}</strong><span class="resttotal" id="restTotal">Session overtime ${d.total}</span></div><div class="restbtns"><button class="btn subtle small" onclick="nativeRun('togglePause')">${d.paused ? 'Resume' : 'Pause'}</button><button class="btn subtle small" onclick="nativeRun('shorten')">-30s</button><button class="btn subtle small" onclick="nativeRun('extend')">+30s</button><button class="btn subtle small" onclick="nativeRun('stop')">Stop</button></div></div>`;
+  restPhase = d.phase;
+  const cls = d.phase === 'overtime' ? 'over' : d.phase === 'allowance' ? 'allowance' : '';
+  const suffix =
+    (t.kind === 'warmup' ? ' · warm-up' : '') + (d.phase === 'allowance' ? ' · set time' : '');
+  bar.innerHTML = `<div class="restbox ${cls}"><div class="restcopy"><span class="restlabel">${esc(t.label)}${suffix}</span><strong class="resttime" id="restTime" role="timer">${d.text}</strong><span class="resttotal" id="restTotal">Session overtime ${d.total}</span></div><div class="restbtns"><button class="btn subtle small" onclick="nativeRun('togglePause')">${d.paused ? 'Resume' : 'Pause'}</button><button class="btn subtle small" onclick="nativeRun('shorten')">-30s</button><button class="btn subtle small" onclick="nativeRun('extend')">+30s</button><button class="btn subtle small" onclick="nativeRun('stop')">Stop</button></div></div>`;
 }
 
 function tickRestBar() {
   if (!native.timer || document.hidden) return;
   const d = restDisplay(native.timer, native.banked);
-  if (d.over !== restWasOver) {
-    restWasOver = d.over;
+  if (d.phase !== restPhase) {
+    restPhase = d.phase;
     drawRestBar();
     return;
   }
@@ -66,6 +78,26 @@ function tickRestBar() {
 }
 
 // ---- Logging a set starts its rest ----
+
+// Updates displayed allowance only when the user explicitly edits the upcoming unlogged set's reps.
+function syncEditedAllowance(id, rowIndex) {
+  if (!native.timer || native.timer.kind === 'test') return;
+  const match = /^(?:set|warmup):([^:]+):/.exec(native.timer.key || '');
+  const currentId = typeof todayRecord === 'function' ? todayRecord().current : selected;
+  const activeId = match ? match[1] : currentId;
+  if (id && activeId && id !== activeId) return;
+  const e = ex(activeId);
+  if (!e) return;
+  const rows = typeof peekSets === 'function' ? peekSets(e.id) : sets(e.id);
+  const nextIdx = rows.findIndex((r) => !r.logged);
+  if (nextIdx < 0 || (rowIndex != null && rowIndex !== nextIdx)) return;
+  const nextRow = rows[nextIdx];
+  const seconds = rowAllowance(e, nextRow);
+  const reps = rowReps(e, nextRow);
+  if (seconds !== native.timer.allowanceSeconds || reps !== native.timer.allowanceReps) {
+    nativeRun('setAllowance', { seconds, reps });
+  }
+}
 
 const webToggle = toggle;
 toggle = function (id, i) {
@@ -79,12 +111,31 @@ toggle = function (id, i) {
     key = `set:${id}:${i}`;
   if (after) {
     claimFirst(e);
-    if (rows.some((r) => !r.logged)) {
-      nativeRun('startRest', { key, label: e.name, kind: 'working', seconds: restTarget(e) });
+    // Previous set's reps are the default proxy for the displayed allowance; recorded overtime
+    // also banks using the actual reps logged at this checkmark.
+    const loggedAllowance = rowAllowance(e, rows[i]);
+    const loggedReps = rowReps(e, rows[i]);
+    const nextRow = rows.find((r) => !r.logged);
+    if (nextRow) {
+      nativeRun('startRest', {
+        key,
+        label: e.name,
+        kind: 'working',
+        seconds: restTarget(e),
+        allowance: loggedAllowance,
+        allowanceReps: loggedReps,
+        previousAllowance: loggedAllowance,
+      });
     } else {
-      nativeRun('stopForFinalSet', { key });
+      nativeRun('stopForFinalSet', { key, previousAllowance: loggedAllowance });
     }
   } else nativeRun('undoRest', { key });
+};
+
+const webChange = change;
+change = function (id, i, k, delta) {
+  webChange(id, i, k, delta);
+  if (k === 'reps' || k === 'repsL') syncEditedAllowance(id, i);
 };
 
 function toggleWarmup(id, i) {
@@ -95,8 +146,16 @@ function toggleWarmup(id, i) {
   setWarmup(e, i, !step.done);
   publishWorkout();
   render();
-  if (!step.done) nativeRun('startRest', { key, label: e.name, kind: 'warmup', seconds: step.seconds });
-  else nativeRun('undoRest', { key });
+  if (!step.done) {
+    nativeRun('startRest', {
+      key,
+      label: e.name,
+      kind: 'warmup',
+      seconds: step.seconds,
+      allowance: warmupAllowance(e, step),
+      allowanceReps: warmupTotalReps(e, step),
+    });
+  } else nativeRun('undoRest', { key });
 }
 
 // ---- Exercise screen ----
@@ -192,12 +251,34 @@ function nativeStatusHtml() {
   return `${bridgeWarn}<div class="tiny">Watch</div><b>${watch}</b><div class="tiny" id="watchReceipt">${native.lastWatchEvent ? `Last tap received ${esc(new Date(native.lastWatchEvent).toLocaleTimeString())}` : 'Nothing received from the Watch yet'}${waiting ? ` · ${waiting} waiting to be saved` : ''}</div>${native.activityError ? `<p class="tiny sizewarn">Live Activity: ${esc(native.activityError)}</p>` : ''}`;
 }
 
+function allowanceSettingsHtml() {
+  const cfg = allowanceConfig();
+  return `<div class="line"></div><div class="fieldlabel">Set-time allowance</div><div class="detailrow"><div class="grow"><div class="tiny">Setup time (before reps)</div><b id="allowanceSetupVal">${cfg.setup}s</b></div><button class="btn subtle small" onclick="changeAllowance('setup',-1)" aria-label="Shorter setup time">−1s</button><button class="btn subtle small" onclick="changeAllowance('setup',1)" aria-label="Longer setup time">+1s</button></div><div class="detailrow"><div class="grow"><div class="tiny">Time per rep</div><b id="allowancePerRepVal">${cfg.perRep}s</b></div><button class="btn subtle small" onclick="changeAllowance('perRep',-1)" aria-label="Less time per rep">−1s</button><button class="btn subtle small" onclick="changeAllowance('perRep',1)" aria-label="More time per rep">+1s</button></div><p class="tiny">Grace window after rest target: setup + per-rep × reps (e.g. 7 reps → ${setAllowanceSeconds(7, null, cfg)}s). Overtime starts after the allowance.</p>`;
+}
+
+async function changeAllowance(field, delta) {
+  const cfg = allowanceConfig();
+  const setup =
+    field === 'setup'
+      ? Math.min(ALLOWANCE_SETUP_MAX, Math.max(ALLOWANCE_SETUP_MIN, cfg.setup + delta))
+      : cfg.setup;
+  const perRep =
+    field === 'perRep'
+      ? Math.min(ALLOWANCE_PER_REP_MAX, Math.max(ALLOWANCE_PER_REP_MIN, cfg.perRep + delta))
+      : cfg.perRep;
+  native = { ...native, allowanceSetup: setup, allowancePerRep: perRep };
+  if (nativePlugin) {
+    await nativeRun('setAllowanceConfig', { setup, perRep });
+  }
+  if (page === 'settings') render();
+}
+
 const webSettings = settings;
 settings = function () {
   return (
     `<div class="section">Server</div><div class="card"><label class="fieldlabel" for="serverUrl">Lift Log address</label><input class="field" id="serverUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" value="${esc(nativeServer)}"><button class="btn subtle full savebtn" onclick="saveServer()">Save address</button><p class="tiny">The same address you open the web app at. Kept in this phone’s Keychain.</p></div>` +
     webSettings() +
-    `<div class="section">Rest timer</div><div class="card"><label class="checkopt"><input type="checkbox" id="hapticsOn" ${native.haptics ? 'checked' : ''} onchange="nativeRun('setHaptics',{on:this.checked})"> <span><b>Haptics</b><small>On logging, at zero, and each overtime minute while the app is open</small></span></label><div class="line"></div><div class="fieldlabel">Test the timer</div><div class="actions">${[
+    `<div class="section">Rest timer</div><div class="card"><label class="checkopt"><input type="checkbox" id="hapticsOn" ${native.haptics ? 'checked' : ''} onchange="nativeRun('setHaptics',{on:this.checked})"> <span><b>Haptics</b><small>On logging, at zero, and each overtime minute while the app is open</small></span></label>${allowanceSettingsHtml()}<div class="line"></div><div class="fieldlabel">Test the timer</div><div class="actions">${[
       [10, '10s'],
       [60, '60s'],
       [120, '2 min'],

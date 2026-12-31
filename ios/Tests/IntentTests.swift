@@ -15,6 +15,7 @@ final class IntentTests: XCTestCase {
         let pending = rest.webState["pending"] as? [[String: Any]] ?? []
         let ids = Set(pending.compactMap { ($0["id"] as? String).flatMap(UUID.init) })
         rest.change { $0 = RestSession() }
+        rest.setAllowanceConfig(setup: SetAllowance.defaultSetup, perRep: SetAllowance.defaultPerRep)
         rest.setWorkout(Workout(current: "t1", exercises: [
             .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: rows),
         ]), applied: ids)
@@ -35,7 +36,8 @@ final class IntentTests: XCTestCase {
     private var pending: [[String: Any]] { rest.webState["pending"] as? [[String: Any]] ?? [] }
 
     func testLogSetIsQueuedOnceAndRestartsTheRest() async throws {
-        rest.change { $0.start(key: "x", label: "Old", kind: .working, seconds: 60, at: .now.addingTimeInterval(-100)) }
+        // Old rest: 60s target + 42s allowance (8 logged reps) + 40s overtime = 142s ago -> banks 40s
+        rest.change { $0.start(key: "x", label: "Old", kind: .working, seconds: 60, allowanceSeconds: 42, at: .now.addingTimeInterval(-142)) }
         let next = try XCTUnwrap(rest.next)
         _ = try await LogSetIntent(next).perform()
         _ = try await LogSetIntent(next).perform() // double tap on the same button
@@ -44,18 +46,36 @@ final class IntentTests: XCTestCase {
         XCTAssertEqual(pending[0]["reps"] as? Int, 8)
         XCTAssertEqual(rest.session.current?.key, "set:t1:0")
         XCTAssertEqual(try XCTUnwrap(rest.session.current).remaining(at: .now), 150, accuracy: 3)
+        // Previous-set proxy: set 0 logged 8 reps -> 10 + 4*8 = 42s allowance (even though set 1 is prefilled at 7)
+        XCTAssertEqual(try XCTUnwrap(rest.session.current).allowanceSeconds, 42)
+        XCTAssertEqual(try XCTUnwrap(rest.session.current).allowanceReps, 8)
         XCTAssertEqual(rest.session.banked, 40, accuracy: 3)
         XCTAssertEqual(rest.next?.set, 1)
     }
 
-    func testAdjustRepsChangesWhatIsLogged() async throws {
+    func testAdjustRepsChangesWhatIsLoggedAndUpdatesAllowance() async throws {
+        rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 150, allowanceSeconds: 42, allowanceReps: 8, at: .now) }
         _ = try await AdjustRepsIntent(1).perform()
         _ = try await AdjustRepsIntent(1).perform()
         _ = try await AdjustRepsIntent(-1).perform()
         XCTAssertEqual(rest.next?.reps, 9)
+        // Allowance immediately recomputed for edited 9 reps: 10 + 4*9 = 46s
+        XCTAssertEqual(rest.session.current?.allowanceSeconds, 46)
         _ = try await LogSetIntent(XCTUnwrap(rest.next)).perform()
         XCTAssertEqual(pending.last?["reps"] as? Int, 9)
         XCTAssertEqual(rest.next?.reps, 7)
+        // Previous-set proxy: set 0 was logged with 9 reps -> defaults to 46s even though set 1 is prefilled at 7
+        XCTAssertEqual(rest.session.current?.allowanceSeconds, 46)
+        XCTAssertEqual(rest.session.current?.allowanceReps, 9)
+        // Changing allowance settings preserves the 9-rep proxy (15 + 4*9 = 51s, not jumping to unedited 7)
+        rest.setAllowanceConfig(setup: 15, perRep: 4)
+        XCTAssertEqual(rest.session.current?.allowanceSeconds, 51)
+        rest.setAllowanceConfig(setup: SetAllowance.defaultSetup, perRep: SetAllowance.defaultPerRep)
+        XCTAssertEqual(rest.session.current?.allowanceSeconds, 46)
+        // Explicitly editing set 1 reps with -/+ switches display to the edited count (7 -> 6 -> 34s)
+        _ = try await AdjustRepsIntent(-1).perform()
+        XCTAssertEqual(rest.next?.reps, 6)
+        XCTAssertEqual(rest.session.current?.allowanceSeconds, 34)
     }
 
     func testExtendErasesOvertime() async throws {
@@ -163,22 +183,29 @@ final class IntentTests: XCTestCase {
     }
 
     func testLiveActivityOvertimeStateFlipsColorAndStatus() async throws {
-        let futureTimer = RestTimer(key: "k", label: "Test row", kind: .working, startedAt: .now, endsAt: .now.addingTimeInterval(60))
-        let countdownFace = RestFace(.init(timer: futureTimer, banked: 0, next: nil, isOvertime: false), isStale: false)
-        let overtimeFace = RestFace(.init(timer: futureTimer, banked: 0, next: nil, isOvertime: true), isStale: false)
-        XCTAssertFalse(countdownFace.isOver)
+        let futureTimer = RestTimer(key: "k", label: "Test row", kind: .working, startedAt: .now,
+                                    endsAt: .now.addingTimeInterval(60), allowanceSeconds: 38)
+        let countdownFace = RestFace(.init(timer: futureTimer, banked: 0, next: nil, phase: .resting), isStale: false)
+        let allowanceFace = RestFace(.init(timer: futureTimer, banked: 0, next: nil, phase: .allowance), isStale: false)
+        let overtimeFace = RestFace(.init(timer: futureTimer, banked: 0, next: nil, phase: .overtime), isStale: false)
+        XCTAssertEqual(countdownFace.phase, .resting)
         XCTAssertEqual(countdownFace.status, "Rest")
+        XCTAssertEqual(allowanceFace.phase, .allowance)
+        XCTAssertEqual(allowanceFace.status, "Set time")
+        XCTAssertEqual(overtimeFace.phase, .overtime)
         XCTAssertTrue(overtimeFace.isOver)
         XCTAssertEqual(overtimeFace.status, "OVERTIME")
+        XCTAssertNotEqual(countdownFace.color, allowanceFace.color)
+        XCTAssertNotEqual(allowanceFace.color, overtimeFace.color)
         XCTAssertNotEqual(countdownFace.color, overtimeFace.color)
 
-        // Short 2s rest crosses zero while awake: zeroTimer must push `isOvertime = true` into ActivityKit.
+        // Short 2s rest crosses zero while awake: phaseTimer must push `phase = .overtime` into ActivityKit.
         rest.change { $0.start(key: "test", label: "Zero flip", kind: .test, seconds: 2, at: .now) }
         await RestCommands.settle()
         if ActivityAuthorizationInfo().areActivitiesEnabled {
             let live = await waitForLiveActivity(label: "Zero flip")
             XCTAssertNotNil(live)
-            XCTAssertEqual(live?.content.state.isOvertime, false)
+            XCTAssertEqual(live?.content.state.phase, .resting)
             let deadline = ContinuousClock.now + .seconds(6)
             var flipped = false
             while ContinuousClock.now < deadline {
@@ -189,7 +216,7 @@ final class IntentTests: XCTestCase {
                 }
                 try? await Task.sleep(for: .milliseconds(100))
             }
-            XCTAssertTrue(flipped, "Expected ActivityKit ContentState.isOvertime to flip to true at zero")
+            XCTAssertTrue(flipped, "Expected ActivityKit ContentState.phase to flip to .overtime at zero")
         }
     }
 
@@ -277,8 +304,8 @@ final class IntentTests: XCTestCase {
             _ = try await LogSetIntent(next).perform()
             XCTAssertNotNil(rest.session.current)
         }
-        // Simulate 25s overtime on set 1's rest before final set 2 is logged.
-        rest.change { $0.start(key: "set:t1:1", label: "Test row", kind: .working, seconds: 60, at: .now.addingTimeInterval(-85)) }
+        // Final set has 6 reps -> 10 + 4*6 = 34s allowance. 60s target + 34s allowance + 25s overtime = 119s ago.
+        rest.change { $0.start(key: "set:t1:1", label: "Test row", kind: .working, seconds: 60, allowanceSeconds: 34, at: .now.addingTimeInterval(-119)) }
         let finalSet = try XCTUnwrap(rest.next)
         XCTAssertEqual(finalSet.set, 2)
         _ = try await LogSetIntent(finalSet).perform()
@@ -289,24 +316,36 @@ final class IntentTests: XCTestCase {
     /// The Watch draws this layout itself, so here it is drawn at the Smart Stack's documented sizes.
     func testSmartStackLayoutScreenshots() throws {
         let next = NextSet(exercise: "t1", name: "Test row", set: 2, weight: "135 lb", reps: 8)
-        func state(_ left: TimeInterval, _ label: String, paused: Bool = false, next: NextSet?) -> RestFace {
+        func state(_ left: TimeInterval, _ label: String, allowance: TimeInterval = 42, paused: Bool = false, next: NextSet?) -> RestFace {
             let start = Date.now
-            let startedAt = left >= 0 ? start : start.addingTimeInterval(left - 120)
-            return RestFace(.init(timer: RestTimer(key: "k", label: label, kind: .working, startedAt: startedAt, endsAt: start.addingTimeInterval(left),
-                                                   pausedAt: paused ? start : nil), banked: 65, next: next, isOvertime: left <= 0), isStale: false)
+            let endsAt = start.addingTimeInterval(left)
+            let startedAt = left >= 0 ? start : endsAt.addingTimeInterval(-120)
+            let timer = RestTimer(key: "k", label: label, kind: .working, startedAt: startedAt, endsAt: endsAt,
+                                  allowanceSeconds: allowance, pausedAt: paused ? start : nil)
+            return RestFace(.init(timer: timer, banked: 65, next: next, phase: timer.phase(at: start)), isStale: false)
         }
-        let faces = [state(95, "Test row", next: next), state(42, "Chest press", next: next),
-                     state(-42, "Chest press", next: next), state(-75, "Chest press", next: next),
-                     state(95, "Incline press · Hammer Strength", paused: true, next: next), state(10, "Timer test", next: nil)]
+        let faces = [
+            state(95, "Test row", next: next),
+            state(-15, "Test row", allowance: 42, next: next), // allowance (amber, 27s remaining)
+            state(-84, "Test row", allowance: 42, next: next), // overtime (red, +0:42)
+            state(95, "Incline press · Hammer Strength", paused: true, next: next),
+            state(10, "Timer test", allowance: 0, next: nil),
+        ]
+        XCTAssertEqual(faces[0].phase, .resting)
+        XCTAssertEqual(faces[1].phase, .allowance)
+        XCTAssertEqual(faces[2].phase, .overtime)
         for face in faces {
-            let countdown = face.timer.watchTimerInterval(isOver: false)
-            let overtime = face.timer.watchTimerInterval(isOver: true)
-            XCTAssertLessThanOrEqual(countdown.lowerBound, countdown.upperBound)
+            let resting = face.timer.watchTimerInterval(for: .resting)
+            let allowance = face.timer.watchTimerInterval(for: .allowance)
+            let overtime = face.timer.watchTimerInterval(for: .overtime)
+            XCTAssertLessThanOrEqual(resting.lowerBound, resting.upperBound)
+            XCTAssertLessThanOrEqual(allowance.lowerBound, allowance.upperBound)
             XCTAssertLessThanOrEqual(overtime.lowerBound, overtime.upperBound)
-            XCTAssertEqual(countdown.upperBound, face.timer.endsAt)
-            XCTAssertEqual(overtime.lowerBound, face.timer.endsAt)
-            XCTAssertEqual(countdown.upperBound, overtime.lowerBound)
-            XCTAssertEqual(overtime.upperBound.timeIntervalSince(face.timer.endsAt), RestSession.abandonedAfter, accuracy: 0.5)
+            XCTAssertEqual(resting.upperBound, face.timer.endsAt)
+            XCTAssertEqual(resting.upperBound, allowance.lowerBound)
+            XCTAssertEqual(allowance.upperBound, face.timer.overtimeStartsAt)
+            XCTAssertEqual(allowance.upperBound, overtime.lowerBound)
+            XCTAssertEqual(overtime.upperBound.timeIntervalSince(face.timer.overtimeStartsAt), RestSession.abandonedAfter, accuracy: 0.5)
         }
         for (name, size) in [("40mm", CGSize(width: 152, height: 69.5)), ("44mm", CGSize(width: 173, height: 76.5))] {
             let gallery = VStack(spacing: 10) {

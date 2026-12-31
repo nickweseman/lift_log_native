@@ -30,6 +30,34 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "haptics") }
     }
 
+    static var allowanceSetup: TimeInterval {
+        get {
+            guard let value = UserDefaults.standard.object(forKey: "allowanceSetup") as? Double else {
+                return SetAllowance.defaultSetup
+            }
+            return SetAllowance(setupSeconds: value, perRepSeconds: 0).setupSeconds
+        }
+        set {
+            UserDefaults.standard.set(SetAllowance(setupSeconds: newValue, perRepSeconds: 0).setupSeconds, forKey: "allowanceSetup")
+        }
+    }
+
+    static var allowancePerRep: TimeInterval {
+        get {
+            guard let value = UserDefaults.standard.object(forKey: "allowancePerRep") as? Double else {
+                return SetAllowance.defaultPerRep
+            }
+            return SetAllowance(setupSeconds: 0, perRepSeconds: value).perRepSeconds
+        }
+        set {
+            UserDefaults.standard.set(SetAllowance(setupSeconds: 0, perRepSeconds: newValue).perRepSeconds, forKey: "allowancePerRep")
+        }
+    }
+
+    static var allowance: SetAllowance {
+        SetAllowance(setupSeconds: allowanceSetup, perRepSeconds: allowancePerRep)
+    }
+
     private static func query(_ account: String) -> [String: Any] {
         [kSecClass as String: kSecClassGenericPassword, kSecAttrService as String: "liftlog", kSecAttrAccount as String: account]
     }

@@ -50,7 +50,16 @@ test('checking a set saves it to the backend and starts that exercise’s rest',
   app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
   await app.upload();
   assert.equal(app.cloud().session.sets.t1[0].logged, true);
-  assert.deepEqual({ ...app.calls('startRest')[0] }, { key: 'set:t1:0', label: 'Test row', kind: 'working', seconds: 150 });
+  // Default logged reps = 8 -> 10 + 4*8 = 42s previous-set proxy allowance
+  assert.deepEqual({ ...app.calls('startRest')[0] }, {
+    key: 'set:t1:0',
+    label: 'Test row',
+    kind: 'working',
+    seconds: 150,
+    allowance: 42,
+    allowanceReps: 8,
+    previousAllowance: 42,
+  });
   assert.match(app.html('restbar'), /Test row/);
   app.run("openEx('t3'); toggle('t3', 0)");
   assert.equal(app.calls('startRest')[1].seconds, 120);
@@ -65,7 +74,14 @@ test('warm-ups: 30/60/60 for the first exercise of a body part, one 60 after; no
   assert.deepEqual(plan('t2'), [30, 60, 60]); // nothing started yet
   app.run("setCat('Back'); openEx('t1'); toggleWarmup('t1', 0); toggleWarmup('t1', 1); toggleWarmup('t1', 2)");
   await app.upload();
-  assert.deepEqual(app.calls('startRest').map((c) => [c.kind, c.seconds]), [['warmup', 30], ['warmup', 60], ['warmup', 60]]);
+  assert.deepEqual(
+    app.calls('startRest').map((c) => [c.kind, c.seconds, c.allowance, c.allowanceReps]),
+    [
+      ['warmup', 30, 50, 10],
+      ['warmup', 60, 30, 5],
+      ['warmup', 60, 22, 3],
+    ],
+  );
   assert.deepEqual(plan('t1'), [30, 60, 60]); // keeps its three
   assert.deepEqual(plan('t2'), [60]); // same body part
   assert.deepEqual(plan('t3'), [30, 60, 60]); // biceps, although its workout group is also Back
@@ -152,7 +168,7 @@ test('Settings still renders Server and Rest timer even if native bridge is abse
   assert.equal(app.run('cloudStatus').startsWith('Offline'), true);
 });
 
-test('Rest timer 10s test and working-set timer flip in-app rest bar to red overtime at zero', async () => {
+test('Rest timer 10s test flips to red overtime at zero; working set transitions resting -> allowance -> overtime', async () => {
   const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
   app.run("go('settings'); testRest(10)");
   await settle();
@@ -165,33 +181,189 @@ test('Rest timer 10s test and working-set timer flip in-app rest bar to red over
   assert.match(app.html('restbar'), /class="restbox over"/);
   assert.match(app.html('restbar'), /\+0:05/);
 
-  // Working set check starts at exercise target (150s = 2:30) and flips to red overtime with session overtime
+  // Working set check starts at exercise target (150s = 2:30) with 42s allowance (8 prefilled reps)
   app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
   await settle();
   assert.match(app.html('restbar'), /class="restbox "/);
   assert.match(app.html('restbar'), /Test row/);
   assert.match(app.html('restbar'), />2:30</);
 
+  // At +150s (exact target, 18:02:45): enters amber allowance phase with 0:42 remaining and 0:00 overtime
+  app.run("setNow('2026-12-30T18:02:45.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /class="restbox allowance"/);
+  assert.match(app.html('restbar'), /Test row · set time/);
+  assert.match(app.html('restbar'), />0:42</);
+  assert.match(app.html('restbar'), /Session overtime 0:00/);
+
+  // At +170s (20s into allowance, 18:03:05): still amber allowance with 0:22 remaining and 0:00 overtime
   app.run("setNow('2026-12-30T18:03:05.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /class="restbox allowance"/);
+  assert.equal(app.el('restTime').textContent, '0:22');
+  assert.equal(app.el('restTotal').textContent, 'Session overtime 0:00');
+
+  // At +192s (exact target + allowance, 18:03:27): enters red overtime at +0:00
+  app.run("setNow('2026-12-30T18:03:27.000Z'); tickRestBar()");
   assert.match(app.html('restbar'), /class="restbox over"/);
-  assert.match(app.html('restbar'), /\+0:20/);
-  assert.match(app.html('restbar'), /Session overtime 0:20/);
+  assert.match(app.html('restbar'), /\+0:00/);
+  assert.match(app.html('restbar'), /Session overtime 0:00/);
+
+  // At +212s (target + allowance + 20s, 18:03:47): +0:20 overtime
+  app.run("setNow('2026-12-30T18:03:47.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /class="restbox over"/);
+  assert.equal(app.el('restTime').textContent, '+0:20');
+  assert.equal(app.el('restTotal').textContent, 'Session overtime 0:20');
 });
 
-test('timer text: countdown, overtime, pause, session total', async () => {
+test('timer text: countdown, allowance, overtime, pause, session total', async () => {
   const app = await loadApp();
   const show = (t, banked = 0) => app.json(`restDisplay(${JSON.stringify(t)}, ${banked}, 100000)`);
-  const t = { kind: 'working', endsAt: 190000 };
-  assert.deepEqual(show(t), { over: false, paused: false, text: '1:30', total: '0:00' });
-  assert.deepEqual(show({ ...t, endsAt: 35000 }, 60), { over: true, paused: false, text: '+1:05', total: '2:05' });
+  const t = { kind: 'working', endsAt: 190000, allowanceSeconds: 0 };
+  assert.deepEqual(show(t), { phase: 'resting', over: false, paused: false, text: '1:30', total: '0:00' });
+  assert.deepEqual(show({ ...t, endsAt: 35000 }, 60), { phase: 'overtime', over: true, paused: false, text: '+1:05', total: '2:05' });
   assert.deepEqual(show({ ...t, endsAt: 35000, kind: 'warmup' }, 60).total, '1:00');
   assert.deepEqual(show({ ...t, pausedAt: 150000 }).text, '0:40');
+  // Allowance window (endsAt = 80s, allowance = 38s -> overtimeAt = 118s; at now=100s -> 18s left in allowance)
+  assert.deepEqual(show({ kind: 'working', endsAt: 80000, allowanceSeconds: 38 }, 60), {
+    phase: 'allowance',
+    over: false,
+    paused: false,
+    text: '0:18',
+    total: '1:00',
+  });
+  // Past allowance (endsAt = 42s, allowance = 38s -> overtimeAt = 80s; at now=100s -> +0:20 overtime)
+  assert.deepEqual(show({ kind: 'working', endsAt: 42000, allowanceSeconds: 38 }, 60), {
+    phase: 'overtime',
+    over: true,
+    paused: false,
+    text: '+0:20',
+    total: '1:20',
+  });
   assert.equal(app.run('clock(3725)'), '1:02:05');
 });
 
-test('-30s button appears beside +30s, subtracts 30s, clamps at zero, and is a no-op in overtime', async () => {
+test('set-time allowance formula, Settings adjustment, and live rep-count updates before checkmark', async () => {
   const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
-  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)"); // 150s (2:30)
+  // Defaults: 10s setup + 4s/rep
+  assert.equal(app.run('setAllowanceSeconds(7)'), 38);
+  assert.equal(app.run('setAllowanceSeconds(5)'), 30);
+  assert.equal(app.run('setAllowanceSeconds(10)'), 50);
+
+  // Settings shows Set-time allowance controls and adjusts both constants (never synced to cloud)
+  app.run("go('settings')");
+  assert.match(app.html('view'), /Set-time allowance[\s\S]*10s[\s\S]*4s[\s\S]*7 reps → 38s/);
+  await app.run("changeAllowance('setup', 5); changeAllowance('perRep', -1)");
+  assert.equal(app.run('native.allowanceSetup'), 15);
+  assert.equal(app.run('native.allowancePerRep'), 3);
+  assert.match(app.html('view'), /15s[\s\S]*3s[\s\S]*7 reps → 36s/);
+  // Reset back to defaults 10 + 4
+  await app.run("changeAllowance('setup', -5); changeAllowance('perRep', 1)");
+
+  // Start rest after Set 1 (Set 2 has 8 prefilled reps -> 42s allowance)
+  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+  await settle();
+  assert.equal(app.run('native.timer.allowanceSeconds'), 42);
+
+  // Adjust Set 2 reps from 8 -> 5 before checkmark: allowance recomputes immediately to 30s!
+  app.run("change('t1', 1, 'reps', -3)");
+  await settle();
+  assert.equal(app.run('native.timer.allowanceSeconds'), 30);
+
+  // At t = 185s (150 target + 30 allowance + 5s): in overtime (+0:05)
+  app.run("setNow('2026-12-30T18:03:05.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /class="restbox over"/);
+  assert.match(app.html('restbar'), /\+0:05/);
+
+  // Raise Set 2 reps from 5 -> 10 before checkmark (50s allowance -> overtime at 200s): flips back to allowance (0:15 left)!
+  app.run("change('t1', 1, 'reps', 5)");
+  await settle();
+  assert.equal(app.run('native.timer.allowanceSeconds'), 50);
+  assert.match(app.html('restbar'), /class="restbox allowance"/);
+  assert.match(app.html('restbar'), />0:15</);
+
+  // Log Set 2 at exactly target + allowance (t = 200s) -> 0s banked overtime
+  app.run("setNow('2026-12-30T18:03:20.000Z'); toggle('t1', 1)");
+  await settle();
+  assert.equal(app.json('native.banked'), 0);
+
+  // Cloud payload stays clean (no allowance keys leaked into synced workout JSON)
+  await app.upload();
+  assert.ok(!JSON.stringify(app.cloud()).includes('allowance'));
+});
+
+test('previous-set proxy defaults displayed allowance when logged reps differ from next row; Settings preserves proxy', async () => {
+  const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
+  // Edit Set 1 from 8 -> 5 reps while Set 2 stays prefilled at 8, then log Set 1
+  app.run("setCat('Back'); openEx('t1'); change('t1', 0, 'reps', -3); toggle('t1', 0)");
+  await settle();
+  assert.deepEqual({ ...app.calls('startRest')[0] }, {
+    key: 'set:t1:0',
+    label: 'Test row',
+    kind: 'working',
+    seconds: 150,
+    allowance: 30,
+    allowanceReps: 5,
+    previousAllowance: 30,
+  });
+  assert.equal(app.run('native.timer.allowanceSeconds'), 30);
+
+  // Changing Settings while Set 2 is unedited recomputes from the 5-rep proxy (15 + 4*5 = 35s), NOT Set 2's 8 reps
+  app.run("go('settings')");
+  await app.run("changeAllowance('setup', 5)");
+  assert.equal(app.run('native.timer.allowanceSeconds'), 35);
+  await app.run("changeAllowance('setup', -5)");
+  assert.equal(app.run('native.timer.allowanceSeconds'), 30);
+
+  // Editing Set 3 (not the upcoming Set 2) does not change the running allowance
+  app.run("openEx('t1'); change('t1', 2, 'reps', 2)");
+  await settle();
+  assert.equal(app.run('native.timer.allowanceSeconds'), 30);
+
+  // Explicitly editing upcoming Set 2 from 8 -> 6 switches displayed allowance to 10 + 4*6 = 34s
+  app.run("change('t1', 1, 'reps', -2)");
+  await settle();
+  assert.equal(app.run('native.timer.allowanceSeconds'), 34);
+  assert.equal(app.run('native.timer.allowanceReps'), 6);
+
+  // Logging Set 2 (6 reps) at 150s + 34s + 20s = 204s banks 20s and starts Set 2's rest with 34s proxy
+  app.run("setNow('2026-12-30T18:03:24.000Z'); toggle('t1', 1)");
+  await settle();
+  assert.equal(app.json('native.banked'), 20);
+  assert.equal(app.run('native.timer.allowanceSeconds'), 34);
+});
+
+test('warm-up sets transition resting -> amber allowance -> red overtime without adding to session overtime', async () => {
+  const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1'); toggleWarmup('t1', 0)");
+  await settle();
+  // Warm-up 1: 30s rest + 50s allowance (10 reps @ 25%)
+  assert.equal(app.run('native.timer.kind'), 'warmup');
+  assert.equal(app.run('native.timer.allowanceSeconds'), 50);
+  assert.match(app.html('restbar'), /class="restbox "/);
+  assert.match(app.html('restbar'), /Test row · warm-up/);
+  assert.match(app.html('restbar'), />0:30</);
+
+  // At +35s (5s past 30s target): amber allowance with 0:45 remaining, 0:00 session overtime
+  app.run("setNow('2026-12-30T18:00:35.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /class="restbox allowance"/);
+  assert.match(app.html('restbar'), /Test row · warm-up · set time/);
+  assert.match(app.html('restbar'), />0:45</);
+  assert.match(app.html('restbar'), /Session overtime 0:00/);
+
+  // At +85s (5s past 30s + 50s allowance): red overtime +0:05, still 0:00 session overtime
+  app.run("setNow('2026-12-30T18:01:25.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /class="restbox over"/);
+  assert.match(app.html('restbar'), /\+0:05/);
+  assert.match(app.html('restbar'), /Session overtime 0:00/);
+
+  // Logging Set 1 afterwards banks 0 overtime from the warm-up
+  app.run("toggle('t1', 0)");
+  await settle();
+  assert.equal(app.json('native.banked'), 0);
+});
+
+test('-30s button appears beside +30s, subtracts 30s, clamps at target, and +30s exits allowance/overtime', async () => {
+  const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)"); // 150s (2:30) + 42s allowance
   await settle();
   const bar = app.html('restbar');
   assert.match(bar, />-30s<\/button><button[^>]*>\+30s<\/button>/);
@@ -199,18 +371,21 @@ test('-30s button appears beside +30s, subtracts 30s, clamps at zero, and is a n
   await app.run("nativeRun('shorten')"); // 2:00
   assert.match(app.html('restbar'), />2:00</);
 
-  // Move to 15s left, tap -30s -> clamps to 0:00 (not +0:15 fake overtime)
+  // Move to 15s left, tap -30s -> clamps target at now (enters amber allowance 0:42, 0:00 overtime)
   app.run("setNow('2026-12-30T18:01:45.000Z')");
   await app.run("nativeRun('shorten')");
-  assert.match(app.html('restbar'), /\+0:00/);
+  assert.match(app.html('restbar'), /class="restbox allowance"/);
+  assert.match(app.html('restbar'), />0:42</);
   assert.match(app.html('restbar'), /Session overtime 0:00/);
 
-  // Advance 20s into overtime -> -30s is a no-op (keeps +0:20), +30s erases overtime back to 0:30
-  app.run("setNow('2026-12-30T18:02:05.000Z'); tickRestBar()");
-  assert.equal(app.el('restTime').textContent, '+0:20');
+  // Advance 62s (past 42s allowance -> +0:20 overtime): -30s is a no-op, +30s erases overtime back to 0:30 resting
+  app.run("setNow('2026-12-30T18:02:47.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /class="restbox over"/);
+  assert.match(app.html('restbar'), /\+0:20/);
   await app.run("nativeRun('shorten')");
   assert.match(app.html('restbar'), /\+0:20/);
   await app.run("nativeRun('extend')");
+  assert.match(app.html('restbar'), /class="restbox "/);
   assert.match(app.html('restbar'), />0:30</);
   assert.match(app.html('restbar'), /Session overtime 0:00/);
 });
@@ -218,23 +393,23 @@ test('-30s button appears beside +30s, subtracts 30s, clamps at zero, and is a n
 test('checking off the final working set stops the rest timer and freezes session overtime between exercises', async () => {
   const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
   app.run("setCat('Back'); openEx('t1')");
-  // Set 1 (0 of 3): starts 2:30 rest
+  // Set 1 (0 of 3): starts 2:30 rest + 42s allowance (8 reps -> overtime at 192s = 18:03:12)
   app.run("toggle('t1', 0)");
   await settle();
   assert.equal(app.calls('startRest').length, 1);
   assert.equal(app.classes.has('resting'), true);
 
-  // Set 2 (1 of 3) at +20s overtime: starts 2:30 rest, banks 20s
-  app.run("setNow('2026-12-30T18:02:50.000Z'); toggle('t1', 1)");
+  // Set 2 (1 of 3) at 18:03:32 (+20s past 150s target + 42s allowance): starts 2:30 rest, banks 20s
+  app.run("setNow('2026-12-30T18:03:32.000Z'); toggle('t1', 1)");
   await settle();
   assert.equal(app.calls('startRest').length, 2);
   assert.equal(app.json('native.banked'), 20);
 
-  // Final set (2 of 3) at +15s overtime on set 2's rest: stops timer (no 3rd startRest), banks 15s (total 35s)
-  app.run("setNow('2026-12-30T18:05:35.000Z'); toggle('t1', 2)");
+  // Final set (2 of 3) at 18:06:59 (+15s past 150s target + 42s allowance = 207s): stops timer, banks 15s (total 35s)
+  app.run("setNow('2026-12-30T18:06:59.000Z'); toggle('t1', 2)");
   await settle();
   assert.equal(app.calls('startRest').length, 2);
-  assert.deepEqual(app.calls('stopForFinalSet'), [{ key: 'set:t1:2' }]);
+  assert.deepEqual(app.calls('stopForFinalSet'), [{ key: 'set:t1:2', previousAllowance: 42 }]);
   assert.equal(app.json('native.timer'), null);
   assert.equal(app.json('native.banked'), 35);
   assert.equal(app.html('restbar'), '');

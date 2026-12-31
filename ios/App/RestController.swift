@@ -82,7 +82,7 @@ final class RestController {
         if let data = try? JSONEncoder().encode(session) { UserDefaults.standard.set(data, forKey: Self.storeKey) }
         showNext()
         watch.send(session)
-        scheduleZeroUpdate()
+        schedulePhaseUpdate()
         scheduleHaptic()
         notifyPage()
     }
@@ -120,7 +120,70 @@ final class RestController {
     func adjustReps(by change: Int) {
         quick.adjust(by: change, in: watch.shownWorkout)
         saveQuick()
-        showNext()
+        if let (allowance, reps) = editedAllowanceForRunningRest() {
+            self.change { $0.setAllowance(allowance, reps: reps) }
+        } else {
+            showNext()
+        }
+    }
+
+    func setAllowanceConfig(setup: TimeInterval, perRep: TimeInterval) {
+        Settings.allowanceSetup = setup
+        Settings.allowancePerRep = perRep
+        if let timer = session.current, timer.kind != .test,
+           let reps = timer.allowanceReps ?? fallbackAllowanceReps(for: timer) {
+            let seconds = Settings.allowance.seconds(forReps: reps)
+            change { $0.setAllowance(seconds, reps: reps) }
+        } else {
+            showNext()
+            watch.send(session)
+            notifyPage()
+        }
+    }
+
+    private func editedAllowanceForRunningRest() -> (TimeInterval, Int)? {
+        guard let timer = session.current, timer.kind != .test else { return nil }
+        let exerciseID: String?
+        if timer.key.hasPrefix("set:") || timer.key.hasPrefix("warmup:") {
+            let parts = timer.key.split(separator: ":", maxSplits: 2)
+            exerciseID = parts.count >= 2 ? String(parts[1]) : nil
+        } else {
+            exerciseID = watch.shownWorkout.current
+        }
+        if let next = self.next, exerciseID == nil || next.exercise == exerciseID {
+            let total = SetAllowance.totalReps(reps: next.reps, repsL: next.repsL)
+            return (Settings.allowance.seconds(forReps: next.reps, repsL: next.repsL), total)
+        }
+        return nil
+    }
+
+    /// Fallback rep basis for legacy timers persisted without `allowanceReps` (never switches an unedited rest to the next row).
+    private func fallbackAllowanceReps(for timer: RestTimer) -> Int? {
+        let parts = timer.key.split(separator: ":", maxSplits: 2)
+        if parts.count == 3, let idx = Int(parts[2]), let ex = watch.shownWorkout.exercise(String(parts[1])) {
+            if parts[0] == "set", ex.sets.indices.contains(idx) {
+                let row = ex.sets[idx]
+                return SetAllowance.totalReps(reps: row.reps, repsL: row.repsL)
+            }
+            if parts[0] == "warmup", ex.warmups.indices.contains(idx) {
+                let r = ex.warmups[idx].effectiveReps
+                return SetAllowance.totalReps(reps: r, repsL: ex.sets.first?.repsL != nil ? r : nil)
+            }
+        }
+        return previousSetReps(for: watch.shownWorkout.currentExercise)
+    }
+
+    /// Previous-set proxy reps for an exercise (last logged working set, else last completed warm-up).
+    private func previousSetReps(for exercise: Workout.Exercise?) -> Int? {
+        guard let exercise else { return nil }
+        if let last = exercise.sets.last(where: { $0.logged }) {
+            return SetAllowance.totalReps(reps: last.reps, repsL: last.repsL)
+        }
+        if let lastWarmup = exercise.warmups.last(where: { $0.done }) {
+            let r = lastWarmup.effectiveReps
+            return SetAllowance.totalReps(reps: r, repsL: exercise.sets.first?.repsL != nil ? r : nil)
+        }
+        return nil
     }
 
     private func saveQuick() {
@@ -131,7 +194,20 @@ final class RestController {
     func startRest(seconds: TimeInterval?) async -> RestTimer? {
         let exercise = watch.shownWorkout.currentExercise
         guard let seconds = seconds ?? exercise?.restSeconds else { return nil }
-        change { $0.start(key: "shortcut", label: exercise?.name ?? "Rest", kind: .working, seconds: seconds, at: .now) }
+        let reps: Int? = {
+            if quick.hasEdit(in: watch.shownWorkout), let next = self.next,
+               exercise == nil || next.exercise == exercise?.id {
+                return SetAllowance.totalReps(reps: next.reps, repsL: next.repsL)
+            }
+            if let prev = previousSetReps(for: exercise) { return prev }
+            if let next = self.next, exercise == nil || next.exercise == exercise?.id {
+                return SetAllowance.totalReps(reps: next.reps, repsL: next.repsL)
+            }
+            return nil
+        }()
+        let allowance = reps.map { Settings.allowance.seconds(forReps: $0) } ?? 0
+        change { $0.start(key: "shortcut", label: exercise?.name ?? "Rest", kind: .working,
+                          seconds: seconds, allowanceSeconds: allowance, allowanceReps: reps, at: .now) }
         await activity.settled()
         return session.current
     }
@@ -148,31 +224,31 @@ final class RestController {
         return total
     }
 
-    // MARK: Zero-crossing Live Activity update & Haptics (iOS allows haptics only while the app is open)
+    // MARK: Phase-crossing Live Activity updates & Haptics (iOS allows haptics only while the app is open)
 
-    /// Fires just after `endsAt` so ActivityKit receives a distinct `isOvertime = true` ContentState.
-    /// Also requests background time when already in the background (e.g. Live Activity +30s or Watch 30s
-    /// warm-up) and zero is within the background task window.
-    private func scheduleZeroUpdate() {
+    /// Fires just after each phase boundary (`endsAt` for resting->allowance/overtime, then `overtimeStartsAt`
+    /// for allowance->overtime) so ActivityKit receives a distinct `phase` ContentState and re-renders.
+    /// Also requests background time when already in the background and the next boundary is within window.
+    private func schedulePhaseUpdate() {
         zeroTimer?.invalidate()
         zeroTimer = nil
-        guard let timer = session.current, timer.pausedAt == nil else {
+        guard let timer = session.current, let transition = timer.nextPhaseTransition(after: .now) else {
             endZeroBackgroundTask()
             return
         }
-        let wait = timer.endsAt.timeIntervalSinceNow
+        let wait = transition.timeIntervalSinceNow
         guard wait > 0 else {
             endZeroBackgroundTask()
             return
         }
-        let fireAt = timer.endsAt.addingTimeInterval(0.05)
+        let fireAt = transition.addingTimeInterval(0.05)
         let scheduled = Timer(fire: fireAt, interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 guard let self else { return }
                 self.showNext()
                 Task { @MainActor [weak self] in
                     await self?.activity.settled()
-                    self?.endZeroBackgroundTask()
+                    self?.schedulePhaseUpdate()
                 }
             }
         }
@@ -186,10 +262,15 @@ final class RestController {
             endZeroBackgroundTask()
             return
         }
-        let wait = timer.endsAt.timeIntervalSinceNow
-        if wait <= 0 {
+        guard let transition = timer.nextPhaseTransition(after: .now) else {
             showNext()
             endZeroBackgroundTask()
+            return
+        }
+        let wait = transition.timeIntervalSinceNow
+        if wait <= 0 {
+            showNext()
+            schedulePhaseUpdate()
             return
         }
         ensureZeroBackgroundTask(for: wait, forceBackground: true)
@@ -260,8 +341,10 @@ final class RestController {
         var timer: Any = NSNull()
         if let current = session.current {
             var values: [String: Any] = [
-                "key": current.key, "label": current.label, "kind": current.kind.rawValue, "endsAt": ms(current.endsAt),
+                "key": current.key, "label": current.label, "kind": current.kind.rawValue,
+                "endsAt": ms(current.endsAt), "allowanceSeconds": current.allowanceSeconds,
             ]
+            if let allowanceReps = current.allowanceReps { values["allowanceReps"] = allowanceReps }
             if let pausedAt = current.pausedAt { values["pausedAt"] = ms(pausedAt) }
             timer = values
         }
@@ -269,6 +352,8 @@ final class RestController {
             "timer": timer,
             "banked": session.banked,
             "haptics": Settings.haptics,
+            "allowanceSetup": Settings.allowanceSetup,
+            "allowancePerRep": Settings.allowancePerRep,
             "activityError": activity.problem ?? "",
             "watch": watch.status,
             "pending": watch.journal.pending.map { event in

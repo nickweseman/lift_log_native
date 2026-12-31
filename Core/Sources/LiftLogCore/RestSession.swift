@@ -9,6 +9,55 @@ public enum RestKind: String, Codable, Hashable, Sendable {
     case test
 }
 
+/// Visual and accounting state of a running rest timer.
+public enum RestPhase: String, Codable, Hashable, Sendable, Comparable {
+    case resting
+    case allowance
+    case overtime
+
+    private var rank: Int {
+        switch self {
+        case .resting: 0
+        case .allowance: 1
+        case .overtime: 2
+        }
+    }
+
+    public static func < (lhs: RestPhase, rhs: RestPhase) -> Bool {
+        lhs.rank < rhs.rank
+    }
+}
+
+/// Formula constants for the set-time allowance (grace window) after the rest target:
+/// `allowance = setupSeconds + perRepSeconds * reps`.
+public struct SetAllowance: Codable, Hashable, Sendable {
+    public static let defaultSetup: TimeInterval = 10
+    public static let defaultPerRep: TimeInterval = 4
+    public static let maxSetup: TimeInterval = 60
+    public static let maxPerRep: TimeInterval = 15
+
+    public var setupSeconds: TimeInterval
+    public var perRepSeconds: TimeInterval
+
+    public init(setupSeconds: TimeInterval = defaultSetup, perRepSeconds: TimeInterval = defaultPerRep) {
+        self.setupSeconds = min(Self.maxSetup, max(0, setupSeconds))
+        self.perRepSeconds = min(Self.maxPerRep, max(0, perRepSeconds))
+    }
+
+    public static let `default` = SetAllowance()
+
+    /// Total reps performed in a set (`reps`, plus `repsL` for unilateral per-side exercises).
+    public static func totalReps(reps: Int, repsL: Int? = nil) -> Int {
+        max(0, reps) + (repsL.map { max(0, $0) } ?? 0)
+    }
+
+    /// Allowance duration in seconds for a set of `reps` (plus `repsL` for unilateral per-side exercises).
+    public func seconds(forReps reps: Int, repsL: Int? = nil) -> TimeInterval {
+        let total = Self.totalReps(reps: reps, repsL: repsL)
+        return setupSeconds + perRepSeconds * TimeInterval(total)
+    }
+}
+
 /// One rest. Everything derives from dates, so it stays right while the app is suspended.
 public struct RestTimer: Codable, Hashable, Sendable {
     /// What started it (`set:<exercise>:<row>`), so unchecking that set can cancel it.
@@ -16,46 +65,109 @@ public struct RestTimer: Codable, Hashable, Sendable {
     public var label: String
     public var kind: RestKind
     public var startedAt: Date
-    /// When the countdown reaches zero; overtime counts up from here.
+    /// When the rest target countdown reaches zero (buzz/notification moment).
     public var endsAt: Date
+    /// Set-time grace window after `endsAt` before overtime begins (applies to working and warm-up rests; 0 for tests).
+    public var allowanceSeconds: TimeInterval
+    /// Total rep count that produced `allowanceSeconds` (previous-set proxy by default, or user-edited next-set reps),
+    /// so changing allowance Settings recomputes using the same rep basis without switching to unedited prefilled reps.
+    public var allowanceReps: Int?
     public var pausedAt: Date?
 
-    public init(key: String, label: String, kind: RestKind, startedAt: Date, endsAt: Date, pausedAt: Date? = nil) {
+    public init(key: String, label: String, kind: RestKind, startedAt: Date, endsAt: Date,
+                allowanceSeconds: TimeInterval = 0, allowanceReps: Int? = nil, pausedAt: Date? = nil) {
         self.key = key
         self.label = label
         self.kind = kind
         self.startedAt = startedAt
         self.endsAt = endsAt
+        self.allowanceSeconds = max(0, allowanceSeconds)
+        self.allowanceReps = allowanceReps.map { max(0, $0) }
         self.pausedAt = pausedAt
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case key, label, kind, startedAt, endsAt, allowanceSeconds, allowanceReps, pausedAt
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        key = try c.decode(String.self, forKey: .key)
+        label = try c.decode(String.self, forKey: .label)
+        kind = try c.decode(RestKind.self, forKey: .kind)
+        startedAt = try c.decode(Date.self, forKey: .startedAt)
+        endsAt = try c.decode(Date.self, forKey: .endsAt)
+        allowanceSeconds = max(0, try c.decodeIfPresent(TimeInterval.self, forKey: .allowanceSeconds) ?? 0)
+        allowanceReps = try c.decodeIfPresent(Int.self, forKey: .allowanceReps).map { max(0, $0) }
+        pausedAt = try c.decodeIfPresent(Date.self, forKey: .pausedAt)
+    }
+
+    /// When overtime actually starts: `endsAt + allowanceSeconds`.
+    public var overtimeStartsAt: Date {
+        endsAt.addingTimeInterval(allowanceSeconds)
+    }
+
+    public func phase(at now: Date) -> RestPhase {
+        let ref = pausedAt ?? now
+        if ref < endsAt { return .resting }
+        if allowanceSeconds > 0 && ref < overtimeStartsAt { return .allowance }
+        return .overtime
     }
 
     public func remaining(at now: Date) -> TimeInterval {
         max(0, endsAt.timeIntervalSince(pausedAt ?? now))
     }
 
-    public func overtime(at now: Date) -> TimeInterval {
-        max(0, (pausedAt ?? now).timeIntervalSince(endsAt))
+    /// Remaining seconds inside the set-time allowance window.
+    public func allowanceRemaining(at now: Date) -> TimeInterval {
+        let ref = pausedAt ?? now
+        return max(0, overtimeStartsAt.timeIntervalSince(max(endsAt, ref)))
     }
 
+    /// Elapsed seconds inside the set-time allowance window.
+    public func allowanceElapsed(at now: Date) -> TimeInterval {
+        let ref = pausedAt ?? now
+        return min(allowanceSeconds, max(0, ref.timeIntervalSince(endsAt)))
+    }
+
+    /// Overtime counted from `endsAt + allowanceSeconds` (excludes set-time allowance).
+    public func overtime(at now: Date) -> TimeInterval {
+        max(0, (pausedAt ?? now).timeIntervalSince(overtimeStartsAt))
+    }
+
+    /// True once the timer is past `endsAt + allowanceSeconds` (in overtime).
     public func isOver(at now: Date) -> Bool {
+        phase(at: now) == .overtime
+    }
+
+    /// True once the rest target (`endsAt`) has been reached (either allowance or overtime).
+    public func hasReachedTarget(at now: Date) -> Bool {
         (pausedAt ?? now) >= endsAt
     }
 
+    /// Next phase boundary (`endsAt`, then `overtimeStartsAt`), or nil when paused or already in overtime.
+    public func nextPhaseTransition(after now: Date) -> Date? {
+        guard pausedAt == nil else { return nil }
+        if now < endsAt { return endsAt }
+        if allowanceSeconds > 0 && now < overtimeStartsAt { return overtimeStartsAt }
+        return nil
+    }
+
     /// Closed date range for watchOS `Text(timerInterval:pauseTime:countsDown:showsHours:)` surfaces
-    /// (Smart Stack Live Activity and Watch complication).
-    ///
-    /// - `isOver == false`: `min(startedAt, endsAt)...endsAt` (countdown to zero).
-    /// - `isOver == true`: `endsAt...(endsAt + RestSession.abandonedAfter)` (count-up from zero).
-    ///
-    /// The two ranges meet at `endsAt` with no gap, so a Smart Stack resting view that renders both can
-    /// continue counting overtime from zero via the system clock even when the phone app is suspended.
-    /// Replacing legacy `Text(_:style: .timer)` is expected to avoid watchOS relative-prose fallbacks
-    /// ("<1 min...", "1 minute"), subject to confirmation on physical hardware.
-    public func watchTimerInterval(isOver: Bool) -> ClosedRange<Date> {
-        if isOver {
-            return endsAt...endsAt.addingTimeInterval(RestSession.abandonedAfter)
+    /// (Smart Stack Live Activity and Watch complication) and Lock Screen allowance continuity.
+    /// The three ranges meet at `endsAt` and `overtimeStartsAt` with zero gaps so inline phase
+    /// intervals keep ticking exact `m:ss` / `+m:ss` even while the phone app is suspended.
+    /// Replacing legacy `Text(_:style: .timer)` on watchOS is expected to avoid relative-prose
+    /// fallbacks ("<1 min...", "1 minute"), subject to confirmation on physical Watch hardware.
+    public func watchTimerInterval(for phase: RestPhase) -> ClosedRange<Date> {
+        switch phase {
+        case .resting:
+            return min(startedAt, endsAt)...endsAt
+        case .allowance:
+            return min(endsAt, overtimeStartsAt)...overtimeStartsAt
+        case .overtime:
+            return overtimeStartsAt...overtimeStartsAt.addingTimeInterval(RestSession.abandonedAfter)
         }
-        return min(startedAt, endsAt)...endsAt
     }
 }
 
@@ -104,28 +216,48 @@ public struct RestSession: Codable, Hashable, Sendable {
         }
     }
 
-    private func countedOvertime(at now: Date) -> TimeInterval {
+    private func countedOvertime(at now: Date, allowanceOverride: TimeInterval? = nil) -> TimeInterval {
         guard let current, current.kind == .working else { return 0 }
+        if let allowanceOverride {
+            let ref = current.pausedAt ?? now
+            return max(0, ref.timeIntervalSince(current.endsAt.addingTimeInterval(max(0, allowanceOverride))))
+        }
         return current.overtime(at: now)
     }
 
     /// Starting a rest ends the one before it and adds that one's overtime to the total.
-    public mutating func start(key: String, label: String, kind: RestKind, seconds: TimeInterval, at now: Date) {
+    /// Both working and warm-up rests receive a set-time allowance (timer tests keep 0); only working rests bank overtime.
+    /// `previousAllowance` overrides the ended rest's allowance using the reps actually logged at the checkmark.
+    public mutating func start(key: String, label: String, kind: RestKind, seconds: TimeInterval,
+                               allowanceSeconds: TimeInterval = 0, allowanceReps: Int? = nil,
+                               previousAllowance: TimeInterval? = nil, at now: Date) {
         undo = UndoPoint(current: current, banked: banked, sessionStartedAt: sessionStartedAt)
-        banked += countedOvertime(at: now)
+        banked += countedOvertime(at: now, allowanceOverride: previousAllowance)
         if kind == .warmup || kind == .working {
             recordSessionStart(at: now)
         }
-        current = RestTimer(key: key, label: label, kind: kind, startedAt: now, endsAt: now.addingTimeInterval(seconds))
+        let appliedAllowance = kind == .test ? 0 : max(0, allowanceSeconds)
+        let appliedReps = kind == .test ? nil : allowanceReps.map { max(0, $0) }
+        current = RestTimer(key: key, label: label, kind: kind, startedAt: now,
+                            endsAt: now.addingTimeInterval(seconds),
+                            allowanceSeconds: appliedAllowance, allowanceReps: appliedReps)
     }
 
     /// Final working set of an exercise: banks any overtime from the previous rest and stops timing
     /// (no rest runs between exercises). Unchecking that set restores the rest that was running before it.
-    public mutating func stopForFinalSet(key: String, at now: Date) {
+    public mutating func stopForFinalSet(key: String, previousAllowance: TimeInterval? = nil, at now: Date) {
         undo = UndoPoint(current: current, banked: banked, sessionStartedAt: sessionStartedAt, stoppedKey: key)
-        banked += countedOvertime(at: now)
+        banked += countedOvertime(at: now, allowanceOverride: previousAllowance)
         recordSessionStart(at: now)
         current = nil
+    }
+
+    /// Updates the running working or warm-up rest's set-time allowance (e.g. when reps or allowance settings change).
+    public mutating func setAllowance(_ seconds: TimeInterval, reps: Int? = nil) {
+        guard var timer = current, timer.kind != .test else { return }
+        timer.allowanceSeconds = max(0, seconds)
+        if let reps { timer.allowanceReps = max(0, reps) }
+        current = timer
     }
 
     /// A set checked by mistake: puts back the rest that was running before it, with its overtime.
@@ -153,15 +285,16 @@ public struct RestSession: Codable, Hashable, Sendable {
         current = timer
     }
 
-    /// +30s. In overtime this erases what this rest accrued and counts down again (by design, see SPEC).
+    /// +30s. In resting adds 30s to countdown; in allowance or overtime exits to a fresh 30s rest countdown
+    /// (followed by the full set-time allowance window), erasing any accrued overtime by design (see SPEC).
     public mutating func extend(at now: Date) {
         guard var timer = current else { return }
         timer.endsAt = max(timer.endsAt, timer.pausedAt ?? now).addingTimeInterval(Self.extendBy)
         current = timer
     }
 
-    /// -30s. Subtracts 30s from remaining countdown, clamping at zero (never invents overtime).
-    /// When already in overtime, this is a no-op (use +30s to erase overtime or Stop to end the rest).
+    /// -30s. Subtracts 30s from remaining countdown, clamping at target zero (never invents overtime).
+    /// When already in allowance or overtime, this is a no-op (use +30s to add rest/erase overtime or Stop to end).
     public mutating func shorten(at now: Date) {
         guard var timer = current else { return }
         let ref = timer.pausedAt ?? now
@@ -188,19 +321,21 @@ public struct RestSession: Codable, Hashable, Sendable {
     public mutating func dropIfAbandoned(at now: Date) {
         if let current {
             guard current.pausedAt == nil,
-                  now.timeIntervalSince(current.endsAt) > Self.abandonedAfter else { return }
+                  now.timeIntervalSince(current.overtimeStartsAt) > Self.abandonedAfter else { return }
             self = RestSession()
         } else if let sessionStartedAt, now.timeIntervalSince(sessionStartedAt) > Self.sessionAbandonedAfter {
             self = RestSession()
         }
     }
 
-    /// Next moment worth a haptic: zero, then each full overtime minute.
+    /// Next moment worth a haptic: rest target zero (unchanged), then each full overtime minute past target + allowance.
     public func nextMark(after now: Date) -> Date? {
         guard let current, current.pausedAt == nil else { return nil }
         if now < current.endsAt { return current.endsAt }
-        let minutes = (now.timeIntervalSince(current.endsAt) / 60).rounded(.down) + 1
-        return current.endsAt.addingTimeInterval(minutes * 60)
+        let base = current.overtimeStartsAt
+        if now < base { return base.addingTimeInterval(60) }
+        let minutes = (now.timeIntervalSince(base) / 60).rounded(.down) + 1
+        return base.addingTimeInterval(minutes * 60)
     }
 }
 
