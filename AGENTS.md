@@ -24,8 +24,9 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
   - Static IPA inspector (`scripts/inspect-ipa.mjs`) now also verifies `public/index.html` wires `native-pre.js`,
     `rest-rules.js`, `native-ui.js`, `watch-sync.js`, and `#restbar`.
   - Fixed `LiftLogUITests` set-logging scroll overlap and added a Settings + 10s-test + red-overtime UI test; added
-    Live Activity start and Watch payload round-trip tests in `IntentTests`; switched paired-simulator CI to the
-    pre-paired `iPhone 18 Pro Max` with sequential simulator boot to avoid CPU starvation.
+    Live Activity start (awaiting ActivityKit async content propagation) and Watch payload round-trip tests in
+    `IntentTests`; raised cold-WKWebView warm-up budget in `ios.yml` (`12m` / `420s`) and updated `pair-test.sh` to
+    warm up the phone WebView on the pre-paired `iPhone 18 Pro Max` before booting the Watch simulator.
   - Silenced Swift concurrency warnings on `RestController.didChange` / `Settings.didChange`.
 - Tests: 45 Node (`npm test`: 24 web, 2 simulator script, 13 IPA inspection, 6 artifact resolution), 34 shared rules
   (`Core`), 8 intent tests and 4 UI tests in the iPhone simulator, one paired-simulator phone+Watch script.

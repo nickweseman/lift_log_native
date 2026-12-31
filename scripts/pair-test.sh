@@ -17,28 +17,36 @@ else
   pair=$(run 60 xcrun simctl pair "$watch" "$phone") || fail "pairing"
   run 60 xcrun simctl pair_activate "$pair"
 fi
-# Boot one simulator at a time: booting phone and Watch together starves the CI runner and times out install.
+# Boot and warm the phone's WebView BEFORE booting the Watch: a cold WKWebView on CI takes ~4-5 min
+# and stalls if a Watch simulator is booted concurrently.
 run 400 xcrun simctl bootstatus "$phone" -b || fail "phone boot"
+node server/mock-server.mjs --port 8791 > build/pair-server.log 2>&1 & server=$!
+trap 'kill $server' EXIT
+run 180 xcrun simctl install "$phone" "$1" || fail "phone install"
+export SIMCTL_CHILD_LIFTLOG_TEST_SERVER=http://127.0.0.1:8791 SIMCTL_CHILD_LIFTLOG_TEST_CODE=test-only-sync-code-0001
+run 120 xcrun simctl launch "$phone" com.nickweseman.liftlog || fail "phone launch"
+phone_ready=0
+for i in $(seq 1 240); do
+  if grep -q 'GET /api/sync' build/pair-server.log; then phone_ready=1; break; fi
+  sleep 2
+done
+say "phone page asked for its data after $((i * 2)) s (ready=$phone_ready)"
+[ "$phone_ready" -eq 1 ] || { run 20 xcrun simctl io "$phone" screenshot "build/shots/pair-phone-not-ready.png"; fail "phone page never synced"; }
 sleep 5
 run 400 xcrun simctl bootstatus "$watch" -b || fail "watch boot"
 status
-node server/mock-server.mjs --port 8791 > build/pair-server.log & server=$!
-trap 'kill $server' EXIT
-run 180 xcrun simctl install "$phone" "$1" || fail "phone install"
 run 180 xcrun simctl install "$watch" "$2" || fail "Watch install"
-export SIMCTL_CHILD_LIFTLOG_TEST_SERVER=http://127.0.0.1:8791 SIMCTL_CHILD_LIFTLOG_TEST_CODE=test-only-sync-code-0001
-run 120 xcrun simctl launch "$phone" com.nickweseman.liftlog || fail "phone launch"
-sleep 8
+sleep 5
 SIMCTL_CHILD_LIFTLOG_SCRIPT=1 run 120 xcrun simctl launch "$watch" com.nickweseman.liftlog.watchkitapp || fail "Watch launch"
 reps() { curl -s -m 5 -H 'Authorization: Bearer test-only-sync-code-0001' http://127.0.0.1:8791/api/sync |
   node -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log((JSON.parse(s).data.session.sets.t1||[]).filter(r=>r.logged).map(r=>r.reps).join(",")))'; }
 shot() { run 20 xcrun simctl io "$phone" screenshot "build/shots/pair-$1-phone.png"; run 20 xcrun simctl io "$watch" screenshot "build/shots/pair-$1-watch.png"; }
 seen=""
-for i in $(seq 1 150); do
+for i in $(seq 1 120); do
   now=$(reps)
   if [ "$now" != "${last-none}" ]; then echo "$(date +%T) backend has reps: [$now]"; seen="$seen [$now]"; last=$now; [ -n "$now" ] && shot "$i"; fi
   [ "$seen" = " [] [11] [11,12] [11]" ] && { echo "PASS  Watch log, log, undo reached the backend in order"; exit 0; }
-  sleep 1
+  sleep 2
 done
 shot end
 fail "saw:$seen"

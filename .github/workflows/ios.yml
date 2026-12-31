@@ -29,10 +29,10 @@ jobs:
           xcodebuild test -project LiftLog.xcodeproj -scheme LiftLogTests -derivedDataPath build/dd \
             -destination 'platform=iOS Simulator,name=iPhone 18 Pro,OS=27.2' -resultBundlePath build/intents.xcresult 2>&1 \
             | tee build/intents.log | grep --line-buffered -E "error:|Test Case|\*\* " || { tail -60 build/intents.log; exit 1; }
-      # The first page load on a cold simulator can take minutes, which would count against the first test.
+      # The first page load on a cold simulator can take 4-5 minutes, which would count against the first test.
       - name: Open the app once before the timed tests
         if: always()
-        timeout-minutes: 7
+        timeout-minutes: 12
         run: |
           nohup node server/mock-server.mjs --port 8790 > build/server.log 2>&1 &
           id=$(xcrun simctl list devices available | grep -A30 -F -e '-- iOS 27.2 --' | grep -m1 -F '    iPhone 18 Pro (' | grep -oE '[0-9A-F-]{36}')
@@ -40,7 +40,7 @@ jobs:
           xcrun simctl install "$id" build/dd/Build/Products/Debug-iphonesimulator/LiftLog.app
           SIMCTL_CHILD_LIFTLOG_TEST_SERVER=http://127.0.0.1:8790 SIMCTL_CHILD_LIFTLOG_TEST_CODE=test-only-sync-code-0001 \
             xcrun simctl launch "$id" com.nickweseman.liftlog
-          for i in $(seq 1 240); do grep -q 'GET /api/sync' build/server.log && break; sleep 1; done
+          for i in $(seq 1 420); do grep -q 'GET /api/sync' build/server.log && break; sleep 1; done
           echo "page asked for its data after $i s"
           sleep 5
           xcrun simctl terminate "$id" com.nickweseman.liftlog || true
@@ -90,7 +90,7 @@ jobs:
       # The runner image already pairs Apple Watch Series 12 (46mm) with iPhone 18 Pro Max, and a Watch accepts only one.
       - name: Watch and phone together (paired simulators)
         if: always()
-        timeout-minutes: 20
+        timeout-minutes: 25
         run: |
           bash scripts/pair-test.sh build/LiftLog/Build/Products/Debug-iphonesimulator/LiftLog.app \
             build/LiftLogWatch/Build/Products/Debug-watchsimulator/LiftLogWatch.app 27.2 'iPhone 18 Pro Max' 'Apple Watch Series 12 (46mm)' 2>&1 | tee build/pair.log

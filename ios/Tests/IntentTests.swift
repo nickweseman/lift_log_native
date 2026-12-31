@@ -13,10 +13,22 @@ final class IntentTests: XCTestCase {
         let rows = [8, 7, 6].map { Workout.SetRow(weight: "135 lb", reps: $0) }
         let pending = rest.webState["pending"] as? [[String: Any]] ?? []
         let ids = Set(pending.compactMap { ($0["id"] as? String).flatMap(UUID.init) })
+        rest.change { $0 = RestSession() }
         rest.setWorkout(Workout(current: "t1", exercises: [
             .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: rows),
         ]), applied: ids)
-        rest.change { $0 = RestSession() }
+        await RestCommands.settle()
+    }
+
+    /// ActivityKit updates `activity.content` asynchronously after `live.update(content)` returns.
+    private func waitForLiveActivity(label: String, timeout: Duration = .seconds(5)) async -> Activity<RestActivityAttributes>? {
+        let deadline = ContinuousClock.now + timeout
+        while true {
+            let active = Activity<RestActivityAttributes>.activities.filter { $0.activityState == .active || $0.activityState == .stale }
+            if let matched = active.first(where: { $0.content.state.timer.label == label }) { return matched }
+            if ContinuousClock.now >= deadline { return active.first }
+            try? await Task.sleep(for: .milliseconds(50))
+        }
     }
 
     private var pending: [[String: Any]] { rest.webState["pending"] as? [[String: Any]] ?? [] }
@@ -84,7 +96,7 @@ final class IntentTests: XCTestCase {
         XCTAssertEqual(testTimer.kind, .test)
         XCTAssertEqual(testTimer.remaining(at: .now), 10, accuracy: 3)
         if ActivityAuthorizationInfo().areActivitiesEnabled {
-            let live = Activity<RestActivityAttributes>.activities.first { $0.activityState == .active || $0.activityState == .stale }
+            let live = await waitForLiveActivity(label: "Timer test")
             XCTAssertNotNil(live, "Expected active Live Activity for 10s timer test")
             XCTAssertEqual(live?.content.state.timer.label, "Timer test")
         }
@@ -97,7 +109,7 @@ final class IntentTests: XCTestCase {
         XCTAssertEqual(workTimer.kind, .working)
         XCTAssertEqual(workTimer.remaining(at: .now), 150, accuracy: 3)
         if ActivityAuthorizationInfo().areActivitiesEnabled {
-            let live = Activity<RestActivityAttributes>.activities.first { $0.activityState == .active || $0.activityState == .stale }
+            let live = await waitForLiveActivity(label: "Test row")
             XCTAssertNotNil(live, "Expected active Live Activity for working set")
             XCTAssertEqual(live?.content.state.timer.label, "Test row")
         }
