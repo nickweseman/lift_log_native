@@ -24,6 +24,7 @@ struct LiftLogWatchApp: App {
 final class WatchDelegate: NSObject, WKApplicationDelegate {
     func applicationDidFinishLaunching() { PhoneLink.shared.activate() }
     func applicationDidBecomeActive() { PhoneLink.shared.becameActive() }
+    func applicationWillResignActive() { PhoneLink.shared.willResignActive() }
 
     /// iOS wakes the app here when the phone sent something, so the complication stays current.
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {

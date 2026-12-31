@@ -38,9 +38,9 @@ enum TestScript {
             try? await Task.sleep(for: .seconds(3))
             phone.pick(exercise)
             phone.log(exercise, set: 0, reps: 11, repsL: nil)
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(8))
             phone.log(exercise, set: 1, reps: 12, repsL: nil)
-            try? await Task.sleep(for: .seconds(6))
+            try? await Task.sleep(for: .seconds(8))
             if let last = phone.state.workout.logged.last { phone.undo(last) }
         }
     }

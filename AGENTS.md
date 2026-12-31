@@ -25,10 +25,14 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
     `rest-rules.js`, `native-ui.js`, `watch-sync.js`, and `#restbar`.
   - Fixed `LiftLogUITests` set-logging scroll overlap and added a Settings + 10s-test + red-overtime UI test; added
     Live Activity start (awaiting ActivityKit async content propagation) and Watch payload round-trip tests in
-    `IntentTests`; raised cold-WKWebView warm-up budget in `ios.yml` (`12m` / `420s`) and updated `pair-test.sh` to
-    warm up the phone WebView on the pre-paired `iPhone 18 Pro Max` before booting the Watch simulator.
+    `IntentTests`; raised cold-WKWebView warm-up budget in `ios.yml` (`12m` / `420s`).
+  - Hardened WatchConnectivity initial state sync: `PhoneLink` now retries initial state requests and falls back to
+    `transferUserInfo` (cancelling retries on `applicationWillResignActive`); `WatchLink` only caches `lastSent` after
+    `updateApplicationContext` succeeds and responds to `transferUserInfo` state/event deliveries with `resend()`;
+    `pair-test.sh` stops the phone app while watchOS boots, relaunches the warm phone app once both paired simulators
+    have apps installed, polls inside a single Node process, and dumps `DEBUG` WatchConnectivity logs on failure.
   - Silenced Swift concurrency warnings on `RestController.didChange` / `Settings.didChange`.
-- Tests: 45 Node (`npm test`: 24 web, 2 simulator script, 13 IPA inspection, 6 artifact resolution), 34 shared rules
+- Tests: 46 Node (`npm test`: 24 web, 3 simulator script, 13 IPA inspection, 6 artifact resolution), 34 shared rules
   (`Core`), 8 intent tests and 4 UI tests in the iPhone simulator, one paired-simulator phone+Watch script.
 - Linux IPA static inspection: `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` and
   `scripts/ipa-parsers.mjs` on `ubuntu-latest` against built unsigned IPAs (see `docs/ipa-inspection.md`). Real-device
