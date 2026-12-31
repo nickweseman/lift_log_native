@@ -3,12 +3,12 @@ on:
   push:
   pull_request:
   workflow_run:
-    workflows: ["IPA Build", "iOS"]
+    workflows: ["IPA Build"]
     types: [completed]
   workflow_dispatch:
     inputs:
       run_id:
-        description: 'iOS workflow run ID to inspect (leave blank for latest non-expired LiftLog-ipa)'
+        description: 'IPA Build workflow run ID to inspect (leave blank for latest non-expired LiftLog-ipa)'
         required: false
         type: string
 permissions:

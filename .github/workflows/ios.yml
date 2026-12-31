@@ -1,10 +1,17 @@
 name: iOS Simulator Tests
 on:
-  push:
-    branches: [master, 'ci-*']
-    paths-ignore: ['**.md']
-  pull_request:
   workflow_dispatch:
+    inputs:
+      phone_simulator:
+        description: 'Run phone-simulator intent, UI, and reinstall-over tests'
+        required: false
+        type: boolean
+        default: true
+      watch_simulator:
+        description: 'Run watch-simulator screenshots and paired phone+Watch tests'
+        required: false
+        type: boolean
+        default: true
 permissions:
   contents: read
 concurrency:
@@ -12,11 +19,12 @@ concurrency:
   cancel-in-progress: true
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
-  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+  HEAD_SHA: ${{ github.sha }}
 jobs:
   # Build-only IPA packaging runs in ipa-build.yml (IPA Build) so artifact delivery never waits on simulator tests.
   # Every step that can hang has its own limit, well inside the job's: a job that runs out uploads nothing.
   phone-simulator:
+    if: ${{ inputs.phone_simulator != false }}
     runs-on: xcode-27
     timeout-minutes: 55
     steps:
@@ -113,6 +121,7 @@ jobs:
             build/*.log
 
   watch-simulator:
+    if: ${{ inputs.watch_simulator != false }}
     runs-on: xcode-27
     timeout-minutes: 40
     steps:

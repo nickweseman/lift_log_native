@@ -10,7 +10,7 @@ until run against physical hardware (`docs/device-session.md`).
 ## Workflow
 
 - **Workflow:** `.github/workflows/ipa-inspect.yml` (`IPA Inspection` → job `ipa-inspect` on `ubuntu-latest`)
-- **Triggers:** `push`, `pull_request`, `workflow_run` (after `iOS` completes), and manual `workflow_dispatch` (optional `run_id` input)
+- **Triggers:** `push`, `pull_request`, `workflow_run` (after `IPA Build` completes), and manual `workflow_dispatch` (optional `run_id` input)
 - **Artifact resolution (`scripts/resolve-ipa-artifact.mjs`):**
   - On `workflow_run` (or `workflow_dispatch` with an explicit `run_id`), inspects the triggering run's artifacts directly. If the run exists but did not upload a non-expired `LiftLog-ipa` artifact (or `LiftLog.ipa` is absent inside it, e.g. when the macOS `ipa` job was cancelled or failed before packaging), the workflow skips download/inspect/upload cleanly with `::notice::` and writes a skipped status summary instead of failing.
   - On `push`, `pull_request`, or blank `workflow_dispatch`, resolves the latest non-expired `LiftLog-ipa` (matching `head_sha`, then `master`, then latest) and runs full static inspection.

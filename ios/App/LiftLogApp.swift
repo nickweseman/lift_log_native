@@ -70,15 +70,15 @@ enum WebAssetCache {
         WKWebsiteDataTypeServiceWorkerRegistrations,
     ]
 
-    static var currentBuild: String {
+    nonisolated static var currentBuild: String {
         Bundle.main.object(forInfoDictionaryKey: "LiftLogBuild") as? String ?? "dev"
     }
 
-    static func needsPurge(currentBuild: String = currentBuild, defaults: UserDefaults = .standard) -> Bool {
+    static func needsPurge(currentBuild: String, defaults: UserDefaults = .standard) -> Bool {
         defaults.string(forKey: lastBuildKey) != currentBuild
     }
 
-    static func markLoaded(build: String = currentBuild, defaults: UserDefaults = .standard) {
+    static func markLoaded(build: String, defaults: UserDefaults = .standard) {
         defaults.set(build, forKey: lastBuildKey)
     }
 }
