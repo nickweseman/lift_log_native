@@ -1,3 +1,4 @@
+import HealthKit
 import LiftLogCore
 import SwiftUI
 import WatchKit
@@ -17,6 +18,7 @@ struct LiftLogWatchApp: App {
                 #endif
             }
             .environmentObject(phone)
+            .environmentObject(WorkoutRecorder.shared)
         }
     }
 }
@@ -25,6 +27,9 @@ final class WatchDelegate: NSObject, WKApplicationDelegate {
     func applicationDidFinishLaunching() { PhoneLink.shared.activate() }
     func applicationDidBecomeActive() { PhoneLink.shared.becameActive() }
     func applicationWillResignActive() { PhoneLink.shared.willResignActive() }
+
+    /// The first set was logged on the phone (WatchLink.openWorkoutOnWatch).
+    func handle(_ workoutConfiguration: HKWorkoutConfiguration) { PhoneLink.shared.wakeForWorkout() }
 
     /// iOS wakes the app here when the phone sent something, so the complication stays current.
     func handle(_ backgroundTasks: Set<WKRefreshBackgroundTask>) {
@@ -59,6 +64,7 @@ struct MainScreen: View {
 
 struct ExercisePicker: View {
     @EnvironmentObject private var phone: PhoneLink
+    @EnvironmentObject private var recorder: WorkoutRecorder
     let done: () -> Void
 
     private struct Group { var title: String, exercises: [Workout.Exercise] }
@@ -95,6 +101,7 @@ struct ExercisePicker: View {
                     }
                 }
             }
+            Text(recorder.status).font(.footnote).foregroundStyle(.secondary).listRowBackground(Color.clear)
         }
     }
 }

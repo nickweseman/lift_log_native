@@ -219,7 +219,13 @@ final class RestController {
         watch.send(session)
     }
 
+    /// Which session is open, for the Apple Health workout the Watch records.
+    var sessions: SessionLog { watch.sessions }
+    func noteLogged(_ key: String) { watch.noteLogged(key) }
+    func noteUndone(_ key: String) { watch.noteUndone(key) }
+
     func finish() -> TimeInterval {
+        watch.finishSession()
         var total: TimeInterval = 0
         change { total = $0.finish() }
         return total

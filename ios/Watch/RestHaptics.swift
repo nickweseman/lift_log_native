@@ -4,7 +4,8 @@ import WatchKit
 /// Taps the wrist at zero and at each full overtime minute. watchOS suspends an app when the wrist drops, so
 /// a "physical therapy" extended session (WKBackgroundModes in project.yml) keeps this one running while a
 /// rest runs. watchOS allows starting it only with the app on screen, and ends it after an hour; the next
-/// logged set starts a new one. A rest started on the phone with this app closed therefore gives no tap.
+/// logged set starts a new one. While an Apple Health workout runs (WorkoutRecorder), that keeps the app running
+/// instead, however the rest was started. Without one, a rest started on the phone with this app closed gives no tap.
 @MainActor
 final class RestHaptics: NSObject {
     private var runtime: WKExtendedRuntimeSession?
@@ -19,7 +20,12 @@ final class RestHaptics: NSObject {
             runtime = nil
             return
         }
-        stayAwake()
+        if WorkoutRecorder.shared.isRunning {
+            runtime?.invalidate()
+            runtime = nil
+        } else {
+            stayAwake()
+        }
         schedule()
     }
 

@@ -27,6 +27,9 @@ targets:
       - package: Capacitor
       - target: LiftLogWidget
       - target: LiftLogWatch
+    entitlements: # HealthKit on the phone only lets it wake the Watch app for a workout
+      path: ios/App/LiftLog.entitlements
+      properties: { com.apple.developer.healthkit: true }
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog
@@ -41,6 +44,8 @@ targets:
         LiftLogBuild: $(BUILD_SHA)
         NSSupportsLiveActivities: true
         NSAppTransportSecurity: { NSAllowsLocalNetworking: true }
+        NSHealthShareUsageDescription: &healthRead Shows your heart rate during a workout.
+        NSHealthUpdateUsageDescription: &healthWrite Saves each finished workout to Apple Health with its time, heart rate and active energy.
         UILaunchScreen: { UIColorName: LaunchBackground }
         UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait]
         UIApplicationSceneManifest: { UIApplicationSupportsMultipleScenes: false }
@@ -68,9 +73,9 @@ targets:
     dependencies:
       - package: LiftLogCore
       - target: LiftLogComplication
-    entitlements: &appGroup # for simulators; the signing tool replaces it with its own
+    entitlements: # scripts/adhoc-sign.sh puts these in the IPA; the signing tool replaces them with its own
       path: ios/Watch/Watch.entitlements
-      properties: { com.apple.security.application-groups: [group.com.nickweseman.liftlog] }
+      properties: { com.apple.security.application-groups: [group.com.nickweseman.liftlog], com.apple.developer.healthkit: true }
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog.watchkitapp
@@ -85,14 +90,18 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         WKApplication: true
         WKCompanionAppBundleIdentifier: com.nickweseman.liftlog
-        WKBackgroundModes: [physical-therapy]
+        WKBackgroundModes: [physical-therapy, workout-processing]
+        NSHealthShareUsageDescription: *healthRead
+        NSHealthUpdateUsageDescription: *healthWrite
   LiftLogComplication:
     type: app-extension
     platform: watchOS
     sources: [ios/Complication, ios/WatchShared]
     dependencies:
       - package: LiftLogCore
-    entitlements: *appGroup
+    entitlements:
+      path: ios/Complication/Complication.entitlements
+      properties: { com.apple.security.application-groups: [group.com.nickweseman.liftlog] }
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.nickweseman.liftlog.watchkitapp.widget

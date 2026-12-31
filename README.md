@@ -46,5 +46,7 @@ and installs both apps from Windows. Steps: `docs/device-session.md`.
   `….watchkitapp`, `….watchkitapp.widget`), so nothing in the code may depend on the exact ID.
 - Free signatures last 7 days. WatchBridge renews iPhone-only apps by itself, but **not apps with a Watch app**
   (its docs/automatic-renewal.md, v0.1.10), so this app must be installed again by hand each week.
-- Phone and Watch talk over WatchConnectivity and need no entitlements. Only the complication uses an App Group,
+- Heart rate and Apple Health need the HealthKit entitlement. The IPA contains it, but WatchBridge probably drops it
+  (`AGENTS.md`, Known limits); the app then works without heart rate.
+- Phone and Watch talk over WatchConnectivity, which needs no entitlement. The complication uses an App Group,
   which WatchBridge creates (`group.com.nickweseman.liftlog.<TEAMID>`). Without it the complication just opens the app.

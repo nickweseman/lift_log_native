@@ -53,6 +53,22 @@ final class IntentTests: XCTestCase {
         XCTAssertEqual(rest.next?.set, 1)
     }
 
+    /// The Watch records one Apple Health workout per session, so finishing twice must not end or open another.
+    func testSessionOpensAtTheFirstSetAndFinishesOnce() async throws {
+        _ = rest.finish()
+        let ended = rest.sessions.ended.count
+        XCTAssertNil(rest.sessions.open)
+        _ = try await LogSetIntent(XCTUnwrap(rest.next)).perform()
+        let id = try XCTUnwrap(rest.sessions.open).id
+        rest.change { $0.togglePause(at: .now) } // pausing the rest does not touch the session
+        XCTAssertEqual(rest.sessions.open?.id, id)
+        _ = rest.finish()
+        _ = rest.finish()
+        XCTAssertNil(rest.sessions.open)
+        XCTAssertEqual(rest.sessions.ended.first?.id, id)
+        XCTAssertEqual(rest.sessions.ended.count, min(10, ended + 1))
+    }
+
     func testAdjustRepsChangesWhatIsLoggedAndUpdatesAllowance() async throws {
         rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 150, allowanceSeconds: 42, allowanceReps: 8, at: .now) }
         _ = try await AdjustRepsIntent(1).perform()

@@ -6,3 +6,6 @@ targets:
       - package: LiftLogCore
       - package: Capacitor
       - target: LiftLogWidget
+    entitlements:REPLACE: # no Watch app, so no HealthKit for SideStore to provision
+      path: ios/App/PhoneOnly.entitlements
+      properties: {}

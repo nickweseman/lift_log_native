@@ -24,29 +24,15 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
   defaults `10s + 4s/rep`, local-only in `Settings`, previous-set proxy + live rep edits + actual logged reps at
   checkmark) and 3-state timer display (resting green → allowance amber → overtime red) across phone, Live Activity,
   Watch Smart Stack, Watch complication, and Watch `SetLogger` (on-wrist verification pending).
-- Issue #22 (branch `mc/issue-22`): **Watch set-logger pause/play button**
-  - **Watch set-logger UI (`ios/Watch/SetLogger.swift`):** Added a 28×28 circular pause/play button (`pause.fill` /
-    `play.fill`) inside `RestLine` whenever a rest timer is running across all three #15 phases (resting green,
-    allowance amber, overtime red), warm-ups, and timer tests. Keeps the `30pt` bold current timer dominant
-    (`layoutPriority(1)`) alongside `over <m:ss>` and `session <m:ss>` (and preserves the `"No rest"` state between
-    exercises without a button). While paused, the primary timer dims (`0.65` opacity) and freezes on its current phase
-    (resting, allowance, or overtime), `over <m:ss>` freezes while `session <m:ss>` continues ticking (#19), orange
-    `Paused` sits above `over` / `session`, and the button turns orange with `play.fill`.
-  - **Single pause engine & bidirectional Watch/phone sync:** Reuses `RestSession.togglePause(at:)` / `RestTimer.pausedAt`
-    via `WatchEvent.Kind.togglePause` carrying optional `restKey` and `paused` intent (`Core/Sources/LiftLogCore/WatchMessages.swift`,
-    `Workout.swift`, `ios/Watch/PhoneLink.swift`). `WatchJournal` deduplicates `.togglePause` in `handled` without
-    queuing it into `pending` (so Watch pause/resume never wakes `WKWebView` or stalls workout sync), and
-    `WatchLink.handle` awaits `activity.settled()` before replying so Dynamic Island / Lock Screen / Smart Stack
-    reflect the state promptly even when the phone is locked. Minor Watch/phone clock skew is clamped in
-    `RestSession.togglePause(at:)`.
-  - **Logging while paused:** Uses existing `RestSession.start` / `stopForFinalSet` semantics — banks only frozen
-    overtime accrued before `pausedAt` (using actual logged reps' allowance; 0s if paused during resting or allowance;
-    ignores all paused duration) and starts the next set's rest unpaused (`pausedAt == nil`), or stops on the final
-    working set. Undoing that set restores the prior paused rest.
-  - Platform/verification note: 40mm Watch visual fit and bidirectional Watch/Dynamic Island tap sync on Watch SE 3 +
-    iPhone 16 Plus remain UNVERIFIED until Nick installs the merged `LiftLog.ipa`.
-- Tests: 56 Node (`npm test`: 33 web, 3 simulator script, 13 IPA inspection, 7 artifact resolution), 59 shared rules
-  (`Core`), 13 intent tests and 6 UI tests (4 main + 2 reinstall-over) in the iPhone simulator, one paired-simulator
+- Issue #22 shipped to `master` in commit `f9c9d7a` (2026-12-31): pause/play button in the Watch `RestLine`. It sends a
+  `togglePause` event with `restKey` and the wanted state, which is timer-only: `WatchJournal` never queues it for the
+  page. `over` freezes while `session` keeps ticking; logging while paused banks only overtime from before the pause and
+  starts the next rest unpaused (on-wrist verification pending).
+- Issue #24 (branch `mc/issue-24`, 2026-12-31): the Watch records one Apple Health strength workout per session and
+  shows the live heart rate. See "Apple Health workout" below. Nothing about it is verified on a real Watch, and
+  **WatchBridge probably drops the HealthKit entitlement** (see Known limits).
+- Tests: 58 Node (`npm test`: 34 web, 3 simulator script, 14 IPA inspection, 7 artifact resolution), 72 shared rules
+  (`Core`), 14 intent tests and 6 UI tests (4 main + 2 reinstall-over) in the iPhone simulator, one paired-simulator
   phone+Watch script.
 - Linux IPA static inspection: `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` and
   `scripts/ipa-parsers.mjs` on `ubuntu-latest` against built unsigned IPAs (see `docs/ipa-inspection.md`). Real-device
@@ -54,7 +40,7 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 | Criterion | Result | Evidence |
 | --- | --- | --- |
-| A1 unsigned IPA from CI | PASS for earlier builds | latest `mc/issue-22` CI pending |
+| A1 unsigned IPA from CI | PASS for earlier builds | latest `mc/issue-24` CI pending |
 | A2 to A8 | UNVERIFIED | device checklist |
 | A9 signing and renewal in README | PARTLY | from WatchBridge's source and docs; observed behavior after installing |
 | B1, B2 set saved, rest at the exercise's target | web tests PASS (real sync handler, invented data) | on the phone: UNVERIFIED |
@@ -70,14 +56,12 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 ## Where work picks up next
 
-1. **Wait for `mc/issue-22` CI:** `Tests` (`tests.yml`, 56 Node + 59 `Core` Swift tests), `IPA Build` (`ipa-build.yml`,
-   building + uploading `LiftLog-ipa` and `LiftLog-phone-only`), and `IPA Inspection` (`ipa-inspect.yml` via
-   `workflow_run`).
-2. **Real-device on-wrist verification (after merge to `master`):** Nick downloads the `LiftLog-ipa` built from the
-   merged `master` commit, reinstalls via WatchBridge, and checks the Watch set-logger pause/play button across resting
-   (green), allowance (amber), and overtime (red), confirming `over` freezes while `session` keeps ticking, resume has
-   no jump, bidirectional sync with iPhone Dynamic Island / Lock Screen works, and logging a set while paused starts
-   the next rest unpaused.
+1. **Issue #24 CI:** `Tests`, `IPA Build` and `IPA Inspection` on `mc/issue-24`; then the runner reviews and merges.
+   Open PRs for #16, #20, #21 and #23 may touch the same files.
+2. **Real-device checks (after merge):** `docs/device-session.md`, part 4 (heart rate and Apple Health); the Smart Stack
+   `m:ss` digits (#13); `session` time (#19); green, amber and red phases (#15); and the Watch pause button (#22): `over`
+   freezes, `session` keeps ticking, resume does not jump, the iPhone follows, and a set logged while paused starts the
+   next rest unpaused.
 3. **Optional simulator run:** Trigger Actions → `iOS Simulator Tests` (`ios.yml`, `workflow_dispatch`) when Mac runner
    capacity is free to run `IntentTests` (including `testWatchPauseSyncsWithPhoneLiveActivityAndResumesFromEitherSurface`)
    and capture updated Watch screenshots.
@@ -115,6 +99,15 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 - **Watch haptics** need a "physical therapy" extended session, which watchOS starts only with the app on screen.
 - **Complication.** Gets its state through an App Group whose name is derived from the signed bundle ID. No group:
   it shows only the name and opens the app.
+- **Apple Health workout.** `SessionLog` (Core, in `PhoneState.sessions`) opens with the first logged warm-up or set, whose
+  event ID becomes the session ID on both devices, and closes on finish. `WorkoutTracker` (Core, saved on the Watch)
+  turns that into start, save or discard, at most once per ID. `WorkoutRecorder` (Watch) does it with
+  `HKWorkoutSession` / `HKLiveWorkoutBuilder`. watchOS starts a workout only with the app on screen or when the phone
+  asks, so a session begun on the phone calls `startWatchApp`, but only once the Watch has reported Health access.
+  `SessionLog.open.startedAt` and `RestSession.sessionStartedAt` (#19) follow the same rule; keep both. `PhoneState` has a
+  hand-written decoder: a new field must be added there too, or it silently never reaches the Watch.
+- **IPA entitlements.** CI builds without signing, which leaves entitlements out, so `scripts/adhoc-sign.sh` signs the
+  full IPA without an identity to embed them. `inspect-ipa.mjs` reads them from the executables.
 - **Phone-only build.** `project.phone-only.yml` drops the Watch app from the same project.
 - **IPA static inspection.** `.github/workflows/ipa-inspect.yml` resolves target artifacts with
   `scripts/resolve-ipa-artifact.mjs` (skipping cleanly with a summary on `workflow_run` or explicit `run_id` when no
@@ -151,8 +144,23 @@ Made where the spec was silent:
 - "Start rest timer" in Shortcuts uses the current exercise's rest, and its overtime counts.
 - A pick on the Watch does not change the screen open on the phone.
 - On the phone, haptics at each overtime minute work only while the app is open: iOS gives a suspended app none.
+- Undoing the only set or warm-up of a session discards its Health workout; logging again starts a new one.
+- Pausing the rest does not pause the Health workout.
+- A session with nothing logged for 4 hours is saved to Health as ending at its last set.
+- If another app's workout ends ours, what was recorded is saved and Lift Log starts no second one that session.
+- Health permission is asked on the Watch at the first set logged with the Watch app open.
 
 ## Known limits
+
+- WatchBridge (source read 2026-12-31, commit `d628ef4`) signs with only what Apple's profile grants and enables App Groups but
+  never HealthKit on the App IDs. Unless HealthKit is already enabled there, the installed app has no Health access:
+  no prompt, no heart rate, everything else unchanged. The end of the Watch exercise list then says "Apple Health:
+  not available in this install". Whether a free Apple ID may have HealthKit at all is disputed; a paid account may.
+- Heart rate shows `--` until the first reading and when the last is over 30 seconds old. Health does not tell an app
+  that *reading* was refused, so then it stays `--`.
+- If watchOS cannot give back a workout after a crash, a new one covers the session from its first warm-up, without
+  the heart rate and energy recorded before.
+- The phone-only build has no HealthKit.
 
 - iOS lets an app start a Live Activity only while it is open or from one of its buttons or Shortcuts actions. A set
   logged on the Watch updates a running one but cannot start one. Opening the app during a rest starts it.
@@ -174,7 +182,7 @@ Made where the spec was silent:
 ## Decided: do not raise again
 
 - Rest targets in the backend: declined 2026-12-29 (local only).
-- HealthKit, timer sounds, notes or RPE on the Watch, standalone Watch logging: out of scope, 2026-12-29.
+- Timer sounds, notes or RPE on the Watch, standalone Watch logging: out of scope, 2026-12-29. (HealthKit was on this list until the owner asked for it on 2026-12-31, issue #24.)
 - Phase gates: dropped 2026-12-29.
 
 ## History

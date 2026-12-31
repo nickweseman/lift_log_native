@@ -23,8 +23,10 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
         DispatchQueue.main.async { MainActor.assumeIsolated(body) }
     }
 
-    private func change(_ call: CAPPluginCall, tap: Bool = false, _ body: @escaping (inout RestSession) -> Void) {
+    private func change(_ call: CAPPluginCall, tap: Bool = false, before: @escaping @MainActor () -> Void = {},
+                        _ body: @escaping (inout RestSession) -> Void) {
         onMain {
+            before()
             RestController.shared.change(body)
             if tap { RestController.shared.tap() }
             call.resolve(RestController.shared.webState)
@@ -42,7 +44,7 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
         let allowance = max(0, call.getDouble("allowance") ?? 0)
         let allowanceReps = call.getInt("allowanceReps").map { max(0, $0) }
         let previousAllowance = call.getDouble("previousAllowance").map { max(0, $0) }
-        change(call, tap: true) {
+        change(call, tap: true, before: { RestController.shared.noteLogged(key) }) {
             $0.start(key: key, label: label, kind: kind, seconds: seconds,
                      allowanceSeconds: allowance, allowanceReps: allowanceReps,
                      previousAllowance: previousAllowance, at: .now)
@@ -52,7 +54,9 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
     @objc func stopForFinalSet(_ call: CAPPluginCall) {
         let key = call.getString("key") ?? ""
         let previousAllowance = call.getDouble("previousAllowance").map { max(0, $0) }
-        change(call, tap: true) { $0.stopForFinalSet(key: key, previousAllowance: previousAllowance, at: .now) }
+        change(call, tap: true, before: { RestController.shared.noteLogged(key) }) {
+            $0.stopForFinalSet(key: key, previousAllowance: previousAllowance, at: .now)
+        }
     }
 
     @objc func setAllowance(_ call: CAPPluginCall) {
@@ -76,7 +80,7 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
 
     @objc func undoRest(_ call: CAPPluginCall) {
         let key = call.getString("key") ?? ""
-        change(call) { $0.undoStart(key: key) }
+        change(call, before: { RestController.shared.noteUndone(key) }) { $0.undoStart(key: key) }
     }
 
     @objc func togglePause(_ call: CAPPluginCall) { change(call) { $0.togglePause(at: .now) } }

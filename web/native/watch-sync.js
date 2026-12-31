@@ -51,6 +51,7 @@ function weightText(e, row) {
 function workoutForWatch() {
   const record = todayRecord();
   return {
+    session: state.session.date,
     category: state.category || undefined,
     current: ex(record.current) && !ex(record.current).archived ? record.current : undefined,
     logged: record.logged,
