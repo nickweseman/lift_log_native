@@ -432,3 +432,142 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(s.rest.current?.pausedAt == at(1481))
     #expect(s.rest.banked == 25)
 }
+
+@Test func openSessionLifecycleAndExerciseSwitchWithoutResettingTimer() {
+    let rows = (0..<3).map { _ in Workout.SetRow(weight: "50 lb", reps: 8) }
+    let warmups = [Workout.WarmupStep(label: "10 reps @ 25%", seconds: 30, done: true)]
+
+    // Before logging anything: even picking a category and opening an exercise (or having prior day warmups)
+    // does NOT open a session or raise relevanceScore — avoids unclosable Live Activities while browsing.
+    var browsing = PhoneState(workout: Workout(category: "Back", current: "a", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, warmups: warmups),
+        .init(id: "b", name: "Chest Dips", groups: ["Chest & Abs"], restSeconds: 150, sets: rows),
+    ]))
+    #expect(!browsing.rest.hasOpenSession)
+    #expect(browsing.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+    #expect(browsing.workout.activeExerciseName == "Row")
+
+    // Picking another exercise while still having nothing logged keeps the session closed.
+    browsing.apply(WatchEvent(at: t0, kind: .pick, exercise: "b"))
+    #expect(!browsing.rest.hasOpenSession)
+    #expect(browsing.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+    #expect(browsing.workout.activeExerciseName == "Chest Dips")
+
+    // Logging Set 1 opens the session and starts a 150s rest timer + 42s allowance (8 reps) at max relevance (100).
+    var state = browsing
+    state.apply(log("a", set: 0, reps: 8, at: t0))
+    let originalStart = state.rest.current?.startedAt
+    let originalEnd = state.rest.current?.endsAt
+    let originalOvertimeStart = state.rest.current?.overtimeStartsAt
+    #expect(state.rest.hasOpenSession)
+    #expect(state.rest.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+    #expect(originalStart == t0)
+    #expect(originalEnd == at(150))
+    #expect(originalOvertimeStart == at(192))
+
+    // Switching current exercise updates activeExerciseName without resetting startedAt/endsAt/overtimeStartsAt.
+    state.apply(WatchEvent(at: at(40), kind: .pick, exercise: "b"))
+    #expect(state.workout.activeExerciseName == "Chest Dips")
+    #expect(state.rest.current?.startedAt == originalStart)
+    #expect(state.rest.current?.endsAt == originalEnd)
+    #expect(state.rest.current?.overtimeStartsAt == originalOvertimeStart)
+
+    // Completing final set stops the timer (no countdown/overtime), yet the real workout's
+    // no-timer gap stays open at max relevance (100).
+    state.apply(log("a", set: 1, reps: 8, at: at(100)))
+    state.apply(log("a", set: 2, reps: 8, at: at(270)))
+    #expect(state.rest.current == nil)
+    #expect(state.rest.hasOpenSession)
+    #expect(state.rest.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+
+    // Finishing ends the session -> relevance drops to 0.
+    _ = state.rest.finish()
+    state.workout.category = nil
+    state.workout.current = nil
+    state.workout.logged = []
+    for i in state.workout.exercises.indices {
+        for j in state.workout.exercises[i].sets.indices {
+            state.workout.exercises[i].sets[j].logged = false
+        }
+    }
+    #expect(!state.rest.hasOpenSession)
+    #expect(state.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // Looking at an exercise right after finishing does NOT reopen the session.
+    state.apply(WatchEvent(at: at(400), kind: .pick, exercise: "b"))
+    #expect(state.workout.activeExerciseName == "Chest Dips")
+    #expect(!state.rest.hasOpenSession)
+    #expect(state.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+}
+
+@Test func externalPwaFinishAndAbandonedWorkoutsCloseOpenSession() {
+    let rows = (0..<3).map { _ in Workout.SetRow(weight: "50 lb", reps: 8) }
+    let doneWarmups = [Workout.WarmupStep(label: "10 reps @ 25%", seconds: 30, done: true)]
+    let undoneWarmups = [Workout.WarmupStep(label: "10 reps @ 25%", seconds: 30, done: false)]
+
+    // 1. Workout finished in the PWA (never calls native finishSession): cloud pull resets
+    //    category=nil, current=nil, and logged sets=empty (even if same-day warm-ups stay marked done).
+    var active = PhoneState(workout: Workout(category: "Back", current: "a", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, warmups: doneWarmups),
+    ]))
+    active.apply(log("a", set: 0, reps: 8, at: t0))
+    #expect(active.workout.hasLoggedSets)
+    #expect(active.rest.hasOpenSession)
+    #expect(active.rest.current != nil)
+
+    let afterPwaFinish = Workout(category: nil, current: nil, exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, warmups: doneWarmups),
+    ])
+    active.rest.reconcileWorkout(previous: active.workout, current: afterPwaFinish, at: at(300))
+    #expect(!active.rest.hasOpenSession)
+    #expect(active.rest.current == nil)
+    #expect(active.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // 2. Workout finished in the PWA during a no-timer gap (after final working set) also closes.
+    var betweenSets = PhoneState(workout: Workout(category: "Back", current: "a", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: [rows[0]]),
+    ]))
+    betweenSets.apply(log("a", set: 0, reps: 8, at: t0))
+    #expect(betweenSets.rest.current == nil)
+    #expect(betweenSets.rest.hasOpenSession)
+    betweenSets.rest.reconcileWorkout(previous: betweenSets.workout, current: afterPwaFinish, at: at(600))
+    #expect(!betweenSets.rest.hasOpenSession)
+    #expect(betweenSets.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // 3. Warm-up logged before any working set stays open across setWorkout updates.
+    var warmupOnly = PhoneState(workout: Workout(category: "Back", current: "a", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, warmups: undoneWarmups),
+    ]))
+    warmupOnly.apply(WatchEvent(at: t0, kind: .warmup, exercise: "a", set: 0))
+    #expect(warmupOnly.rest.hasOpenSession)
+    warmupOnly.rest.stop(at: at(20))
+    #expect(warmupOnly.rest.current == nil)
+    #expect(warmupOnly.rest.hasOpenSession)
+    warmupOnly.rest.reconcileWorkout(previous: warmupOnly.workout, current: warmupOnly.workout, at: at(30))
+    #expect(warmupOnly.rest.hasOpenSession)
+    #expect(warmupOnly.rest.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+
+    // 4. Stopping timer then unchecking the sole working set (with no warm-ups) closes the session
+    //    so the user is not stuck with an unclosable card when "Save & finish" refuses 0 sets.
+    var stoppedThenUnchecked = PhoneState(workout: Workout(category: "Back", current: "a", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, warmups: undoneWarmups),
+    ]))
+    stoppedThenUnchecked.apply(log("a", set: 0, reps: 8, at: t0))
+    stoppedThenUnchecked.rest.stop(at: at(20))
+    let uncheckedWorkout = Workout(category: "Back", current: "a", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: rows, warmups: undoneWarmups),
+    ])
+    stoppedThenUnchecked.rest.reconcileWorkout(previous: stoppedThenUnchecked.workout, current: uncheckedWorkout, at: at(30))
+    #expect(!stoppedThenUnchecked.rest.hasOpenSession)
+    #expect(stoppedThenUnchecked.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // 5. Abandoned idle workout (>12h) expires on reconcileWorkout even if logged sets remain on disk.
+    var abandoned = PhoneState(workout: Workout(category: "Back", current: "a", exercises: [
+        .init(id: "a", name: "Row", groups: ["Back"], restSeconds: 150, sets: [rows[0]]),
+    ]))
+    abandoned.apply(log("a", set: 0, reps: 8, at: t0))
+    #expect(abandoned.rest.hasOpenSession)
+    abandoned.rest.reconcileWorkout(previous: abandoned.workout, current: abandoned.workout, at: at(12 * 3600 + 1))
+    #expect(!abandoned.rest.hasOpenSession)
+    #expect(abandoned.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+}

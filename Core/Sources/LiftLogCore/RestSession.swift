@@ -169,10 +169,30 @@ public struct RestTimer: Codable, Hashable, Sendable {
             return overtimeStartsAt...overtimeStartsAt.addingTimeInterval(RestSession.abandonedAfter)
         }
     }
+
+    /// ActivityKit `ActivityContent.relevanceScore` for an active timer.
+    /// Held at maximum (`100`) across countdown, allowance, overtime, and paused states (N1).
+    public var activityRelevanceScore: Double {
+        RestSession.ActivityRelevance.activeSession
+    }
 }
 
 /// The running rest plus the overtime added up over the workout.
 public struct RestSession: Codable, Hashable, Sendable {
+    /// Explicit ActivityKit `relevanceScore` values (0...100 documented scale).
+    /// Rule (N1): hold maximum relevance (`100`) for the entire time Lift Log has an open,
+    /// unfinished session (or active timer), dropping back to `0` only when finished/closed.
+    /// Note: Apple documents `relevanceScore` as ordering multiple Live Activities from the same app
+    /// (Dynamic Island and Lock Screen); cross-app priority over Apple's native Workout card on Watch
+    /// Smart Stack or iPhone Dynamic Island is undocumented and requires on-device verification.
+    public enum ActivityRelevance: Sendable {
+        /// Maximum relevance held across the entire open, unfinished session (countdown, allowance,
+        /// overtime, paused, and between sets/exercises with no timer running).
+        public static let activeSession: Double = 100
+        /// Baseline relevance when the session is finished or closed (Live Activity is ended).
+        public static let closed: Double = 0
+    }
+
     public private(set) var current: RestTimer?
     /// Overtime of finished rests this workout, in seconds.
     public private(set) var banked: TimeInterval = 0
@@ -197,6 +217,13 @@ public struct RestSession: Codable, Hashable, Sendable {
     /// Session overtime including the running rest.
     public func totalOvertime(at now: Date) -> TimeInterval {
         banked + countedOvertime(at: now)
+    }
+
+    /// True while a workout session is open and unfinished (started by the first logged warm-up or
+    /// working set, kept across rest/overtime/pauses/Stop/final-set gaps between exercises, and
+    /// cleared on `finish()`, undoing the sole first tap, external PWA finish, or abandonment expiry).
+    public var hasOpenSession: Bool {
+        sessionStartedAt != nil
     }
 
     /// Elapsed session time since the first logged warm-up (or fallback first logged working set).
@@ -317,14 +344,40 @@ public struct RestSession: Codable, Hashable, Sendable {
         return total
     }
 
-    /// Clears a rest forgotten long ago (left the gym without finishing), so it cannot count for hours.
+    /// Clears a rest or open session forgotten long ago (left the gym without finishing),
+    /// so it cannot count or keep a Live Activity open indefinitely.
     public mutating func dropIfAbandoned(at now: Date) {
         if let current {
-            guard current.pausedAt == nil,
-                  now.timeIntervalSince(current.overtimeStartsAt) > Self.abandonedAfter else { return }
-            self = RestSession()
+            if let pausedAt = current.pausedAt {
+                guard now.timeIntervalSince(pausedAt) > Self.sessionAbandonedAfter else { return }
+                self = RestSession()
+            } else {
+                guard now.timeIntervalSince(current.overtimeStartsAt) > Self.abandonedAfter else { return }
+                self = RestSession()
+            }
         } else if let sessionStartedAt, now.timeIntervalSince(sessionStartedAt) > Self.sessionAbandonedAfter {
             self = RestSession()
+        }
+    }
+
+    /// Reconciles local session state against a workout snapshot from the web page / cloud pull:
+    /// - Drops any abandoned rest or idle session past its expiry window.
+    /// - Ends the local session when the workout was finished externally (e.g. in the PWA, which
+    ///   clears logged sets, category, and current exercise without calling `finishSession`).
+    /// - Also ends an idle session (`current == nil`) if all logged working sets and warm-ups were
+    ///   unchecked after stopping the timer, so no unclosable Live Activity can remain.
+    public mutating func reconcileWorkout(previous: Workout, current nextWorkout: Workout, at now: Date) {
+        dropIfAbandoned(at: now)
+        guard hasOpenSession else { return }
+        let clearedWorkingSets = previous.hasLoggedSets && !nextWorkout.hasLoggedSets
+        let clearedWarmups = previous.hasCompletedWarmups && !nextWorkout.hasCompletedWarmups
+        let finishedExternally = clearedWorkingSets && nextWorkout.category == nil && nextWorkout.current == nil
+        let nothingLeft = (clearedWorkingSets || clearedWarmups)
+            && !nextWorkout.hasLoggedSets
+            && !nextWorkout.hasCompletedWarmups
+            && current == nil
+        if finishedExternally || nothingLeft {
+            _ = finish()
         }
     }
 
@@ -336,6 +389,13 @@ public struct RestSession: Codable, Hashable, Sendable {
         if now < base { return base.addingTimeInterval(60) }
         let minutes = (now.timeIntervalSince(base) / 60).rounded(.down) + 1
         return base.addingTimeInterval(minutes * 60)
+    }
+
+    /// ActivityKit `ActivityContent.relevanceScore`: maximum (`100`) while Lift Log has an open,
+    /// unfinished session (`sessionStartedAt != nil`) or an active timer (`current != nil`, e.g.
+    /// standalone timer test); drops back to `0` when finished, closed, or expired.
+    public var activityRelevanceScore: Double {
+        (hasOpenSession || current != nil) ? ActivityRelevance.activeSession : ActivityRelevance.closed
     }
 }
 

@@ -6,7 +6,9 @@ import LiftLogCore
 /// Compiled into the app (which starts and updates it) and the widget extension (which draws it).
 struct RestActivityAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
-        var timer: RestTimer
+        /// Running rest timer, or `nil` while an unfinished workout session is open without an active rest
+        /// (after Stop or after an exercise's final working set).
+        var timer: RestTimer?
         /// Overtime of earlier rests this workout, in seconds.
         var banked: TimeInterval
         /// What "Log set" would log; nil hides the logging buttons.
@@ -14,23 +16,27 @@ struct RestActivityAttributes: ActivityAttributes {
         /// Explicit phase so ActivityKit sees a distinct ContentState at each boundary (target and target+allowance)
         /// and re-renders green -> amber -> red.
         var phase: RestPhase = .resting
+        /// Current exercise (or workout category) name; updates independently of `timer` so changing
+        /// exercises updates the displayed name without resetting a running rest timer.
+        var exerciseName: String? = nil
 
         var isOvertime: Bool { phase == .overtime }
 
-        init(timer: RestTimer, banked: TimeInterval, next: NextSet?, phase: RestPhase = .resting) {
+        init(timer: RestTimer?, banked: TimeInterval, next: NextSet?, phase: RestPhase = .resting, exerciseName: String? = nil) {
             self.timer = timer
             self.banked = banked
             self.next = next
             self.phase = phase
+            self.exerciseName = exerciseName
         }
 
         private enum CodingKeys: String, CodingKey {
-            case timer, banked, next, phase, isOvertime
+            case timer, banked, next, phase, isOvertime, exerciseName
         }
 
         init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            timer = try c.decode(RestTimer.self, forKey: .timer)
+            timer = try c.decodeIfPresent(RestTimer.self, forKey: .timer)
             banked = try c.decode(TimeInterval.self, forKey: .banked)
             next = try c.decodeIfPresent(NextSet.self, forKey: .next)
             if let decodedPhase = try c.decodeIfPresent(RestPhase.self, forKey: .phase) {
@@ -39,14 +45,16 @@ struct RestActivityAttributes: ActivityAttributes {
                 let legacyOver = try c.decodeIfPresent(Bool.self, forKey: .isOvertime) ?? false
                 phase = legacyOver ? .overtime : .resting
             }
+            exerciseName = try c.decodeIfPresent(String.self, forKey: .exerciseName)
         }
 
         func encode(to encoder: Encoder) throws {
             var c = encoder.container(keyedBy: CodingKeys.self)
-            try c.encode(timer, forKey: .timer)
+            try c.encodeIfPresent(timer, forKey: .timer)
             try c.encode(banked, forKey: .banked)
             try c.encodeIfPresent(next, forKey: .next)
             try c.encode(phase, forKey: .phase)
+            try c.encodeIfPresent(exerciseName, forKey: .exerciseName)
         }
     }
 }

@@ -19,10 +19,24 @@ struct RestLiveActivity: Widget {
             let rest = RestFace(context.state, isStale: context.isStale)
             return DynamicIsland {
                 DynamicIslandExpandedRegion(.leading) {
-                    Text(rest.timer.label).font(.headline).lineLimit(2)
+                    Text(rest.displayName)
+                        .font(.headline)
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                        .minimumScaleFactor(0.8)
                 }
                 DynamicIslandExpandedRegion(.trailing) {
-                    rest.time.font(.system(size: 34, weight: .bold)).frame(maxWidth: 130)
+                    if rest.hasTimer {
+                        rest.time
+                            .font(.system(size: 34, weight: .bold))
+                            .minimumScaleFactor(0.65)
+                            .frame(maxWidth: 130, alignment: .trailing)
+                    } else {
+                        Text("Ready")
+                            .font(.headline.weight(.semibold))
+                            .foregroundStyle(rest.color)
+                            .lineLimit(1)
+                    }
                 }
                 DynamicIslandExpandedRegion(.bottom) {
                     VStack(alignment: .leading, spacing: 6) {
@@ -31,11 +45,40 @@ struct RestLiveActivity: Widget {
                     }
                 }
             } compactLeading: {
-                Image(systemName: rest.isPaused ? "pause.fill" : "timer").foregroundStyle(rest.color)
+                HStack(spacing: 3) {
+                    if rest.isPaused {
+                        Image(systemName: "pause.fill")
+                            .font(.caption2)
+                            .foregroundStyle(rest.color)
+                    } else if !rest.hasTimer {
+                        Image(systemName: "dumbbell.fill")
+                            .font(.caption2)
+                            .foregroundStyle(rest.color)
+                    }
+                    Text(rest.displayName)
+                        .font(.caption2.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .frame(maxWidth: 76, alignment: .leading)
             } compactTrailing: {
-                rest.time.font(.body.weight(.semibold)).frame(maxWidth: 58)
+                if rest.hasTimer {
+                    rest.time
+                        .font(.body.weight(.semibold))
+                        .minimumScaleFactor(0.75)
+                        .frame(maxWidth: 58, alignment: .trailing)
+                } else {
+                    Text("Ready")
+                        .font(.caption2.weight(.semibold))
+                        .foregroundStyle(rest.color)
+                        .lineLimit(1)
+                }
             } minimal: {
-                rest.time.font(.caption2.weight(.semibold)).minimumScaleFactor(0.6)
+                if rest.hasTimer {
+                    rest.time.font(.caption2.weight(.semibold)).minimumScaleFactor(0.6)
+                } else {
+                    Image(systemName: "dumbbell.fill").font(.caption2).foregroundStyle(rest.color)
+                }
             }
             .keylineTint(rest.color)
         }

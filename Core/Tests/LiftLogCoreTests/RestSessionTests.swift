@@ -253,6 +253,105 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(s.nextMark(after: at(200)) == nil)
 }
 
+@Test func activityRelevanceScoreStaysMaxForOpenUnfinishedSession() {
+    // Closed session with no active timer -> 0 (ActivityRelevance.closed)
+    var s = RestSession()
+    #expect(!s.hasOpenSession)
+    #expect(s.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+    #expect(RestSession.ActivityRelevance.activeSession == 100)
+    #expect(RestSession.ActivityRelevance.activeSession > RestSession.ActivityRelevance.closed)
+
+    // Active countdown, overtime, and paused across working, warm-up, and test rests all hold max (100)
+    for kind in [RestKind.working, .warmup, .test] {
+        var r = resting(60, kind: kind)
+        #expect(r.hasOpenSession == (kind != .test))
+        #expect(r.current!.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+        #expect(r.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+
+        // Paused still holds max (100) — never drops below maximum during an active session
+        r.togglePause(at: at(30))
+        #expect(r.current!.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+        #expect(r.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+
+        // Resumed and past zero (overtime) still holds max (100)
+        r.togglePause(at: at(500))
+        #expect(r.current!.isOver(at: at(530)))
+        #expect(r.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+
+        // +30s and -30s keep max (100)
+        r.extend(at: at(600))
+        #expect(r.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+        r.shorten(at: at(600))
+        #expect(r.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+    }
+
+    // Standalone Settings timer test never opens a session: stopping it drops immediately to 0
+    var testOnly = resting(30, kind: .test)
+    #expect(!testOnly.hasOpenSession)
+    #expect(testOnly.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+    testOnly.stop(at: at(10))
+    #expect(!testOnly.hasOpenSession)
+    #expect(testOnly.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // After final working set or Stop in a real workout: no timer runs and no overtime accrues,
+    // yet the open session keeps relevance at max (100) until finished or abandoned.
+    s = resting(60)
+    s.stopForFinalSet(key: "set:a:2", at: at(70))
+    #expect(s.current == nil)
+    #expect(s.banked == 10)
+    #expect(s.totalOvertime(at: at(400)) == 10)
+    #expect(s.hasOpenSession)
+    #expect(s.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+
+    s.undoStart(key: "set:a:2")
+    #expect(s.hasOpenSession)
+    #expect(s.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+
+    s.stop(at: at(80))
+    #expect(s.current == nil)
+    #expect(s.hasOpenSession)
+    #expect(s.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+
+    // Undoing the very first tap clears sessionStartedAt -> closed (0)
+    var singleTap = resting(60, kind: .warmup)
+    #expect(singleTap.hasOpenSession)
+    singleTap.undoStart(key: "set:a:0")
+    #expect(!singleTap.hasOpenSession)
+    #expect(singleTap.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // Finishing the workout drops back to closed (0)
+    s = resting(60)
+    _ = s.finish()
+    #expect(!s.hasOpenSession)
+    #expect(s.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // Abandoned running rest (>4h past endsAt) drops back to closed (0)
+    s = resting(60)
+    s.dropIfAbandoned(at: at(61 + 4 * 3600))
+    #expect(!s.hasOpenSession)
+    #expect(s.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // Abandoned paused rest (>12h past pausedAt) drops back to closed (0); <=12h stays open
+    var paused = resting(60)
+    paused.togglePause(at: at(20))
+    paused.dropIfAbandoned(at: at(20 + 12 * 3600))
+    #expect(paused.hasOpenSession)
+    #expect(paused.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+    paused.dropIfAbandoned(at: at(21 + 12 * 3600))
+    #expect(!paused.hasOpenSession)
+    #expect(paused.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+
+    // Abandoned idle open session (no timer running, >12h past sessionStartedAt) drops to closed (0)
+    var idleOpen = resting(60)
+    idleOpen.stop(at: at(30))
+    idleOpen.dropIfAbandoned(at: at(12 * 3600))
+    #expect(idleOpen.hasOpenSession)
+    #expect(idleOpen.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
+    idleOpen.dropIfAbandoned(at: at(12 * 3600 + 1))
+    #expect(!idleOpen.hasOpenSession)
+    #expect(idleOpen.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+}
+
 @Test func survivesSavingAndLoading() throws {
     var s = resting()
     s.start(key: "set:a:1", label: "Row", kind: .working, seconds: 120, at: at(150))

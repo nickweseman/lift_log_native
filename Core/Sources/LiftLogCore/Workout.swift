@@ -129,6 +129,23 @@ public struct Workout: Codable, Hashable, Sendable {
     public func exercise(_ id: String?) -> Exercise? { exercises.first { $0.id == id } }
     public var currentExercise: Exercise? { exercise(current) }
 
+    /// True when at least one working set is logged in today's session.
+    public var hasLoggedSets: Bool {
+        !logged.isEmpty || exercises.contains { $0.loggedCount > 0 }
+    }
+
+    /// True when at least one warm-up step is marked done today.
+    public var hasCompletedWarmups: Bool {
+        exercises.contains { $0.completedWarmups > 0 }
+    }
+
+    /// Current display label for the open session (current exercise name, falling back to category).
+    public var activeExerciseName: String? {
+        if let name = currentExercise?.name, !name.isEmpty { return name }
+        if let category, !category.isEmpty { return category }
+        return nil
+    }
+
     enum Change: Equatable {
         case logged(key: String, label: String, seconds: TimeInterval, loggedReps: Int, loggedRepsL: Int?)
         case loggedFinal(key: String, loggedReps: Int, loggedRepsL: Int?)
