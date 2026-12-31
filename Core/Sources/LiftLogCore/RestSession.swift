@@ -52,6 +52,8 @@ public struct RestSession: Codable, Hashable, Sendable {
     private struct UndoPoint: Codable, Hashable, Sendable {
         var current: RestTimer?
         var banked: TimeInterval
+        /// Set when the final working set stopped the rest instead of starting a new one.
+        var stoppedKey: String? = nil
     }
 
     public static let extendBy: TimeInterval = 30
@@ -76,10 +78,18 @@ public struct RestSession: Codable, Hashable, Sendable {
         current = RestTimer(key: key, label: label, kind: kind, startedAt: now, endsAt: now.addingTimeInterval(seconds))
     }
 
+    /// Final working set of an exercise: banks any overtime from the previous rest and stops timing
+    /// (no rest runs between exercises). Unchecking that set restores the rest that was running before it.
+    public mutating func stopForFinalSet(key: String, at now: Date) {
+        undo = UndoPoint(current: current, banked: banked, stoppedKey: key)
+        banked += countedOvertime(at: now)
+        current = nil
+    }
+
     /// A set checked by mistake: puts back the rest that was running before it, with its overtime.
-    /// Does nothing if that set's rest is no longer the running one.
+    /// Does nothing if that set's rest is no longer the running one (or the final set that just stopped it).
     public mutating func undoStart(key: String) {
-        guard current?.key == key else { return }
+        guard current?.key == key || (current == nil && undo?.stoppedKey == key) else { return }
         current = undo?.current
         banked = undo?.banked ?? banked
         undo = nil
@@ -100,6 +110,16 @@ public struct RestSession: Codable, Hashable, Sendable {
     public mutating func extend(at now: Date) {
         guard var timer = current else { return }
         timer.endsAt = max(timer.endsAt, timer.pausedAt ?? now).addingTimeInterval(Self.extendBy)
+        current = timer
+    }
+
+    /// -30s. Subtracts 30s from remaining countdown, clamping at zero (never invents overtime).
+    /// When already in overtime, this is a no-op (use +30s to erase overtime or Stop to end the rest).
+    public mutating func shorten(at now: Date) {
+        guard var timer = current else { return }
+        let ref = timer.pausedAt ?? now
+        guard timer.endsAt > ref else { return }
+        timer.endsAt = max(ref, timer.endsAt.addingTimeInterval(-Self.extendBy))
         current = timer
     }
 

@@ -8,7 +8,7 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
     let identifier = "LiftLogPlugin"
     let jsName = "LiftLogNative"
     let pluginMethods: [CAPPluginMethod] = [
-        "getState", "startRest", "undoRest", "togglePause", "extend", "stop", "finishSession",
+        "getState", "startRest", "stopForFinalSet", "undoRest", "togglePause", "shorten", "extend", "stop", "finishSession",
         "setWorkout", "setHaptics", "setServer", "setCode", "sync", "shareFile",
     ].map { CAPPluginMethod(name: $0, returnType: CAPPluginReturnPromise) }
 
@@ -42,12 +42,18 @@ final class LiftLogPlugin: CAPPlugin, CAPBridgedPlugin {
         change(call, tap: true) { $0.start(key: key, label: label, kind: kind, seconds: seconds, at: .now) }
     }
 
+    @objc func stopForFinalSet(_ call: CAPPluginCall) {
+        let key = call.getString("key") ?? ""
+        change(call, tap: true) { $0.stopForFinalSet(key: key, at: .now) }
+    }
+
     @objc func undoRest(_ call: CAPPluginCall) {
         let key = call.getString("key") ?? ""
         change(call) { $0.undoStart(key: key) }
     }
 
     @objc func togglePause(_ call: CAPPluginCall) { change(call) { $0.togglePause(at: .now) } }
+    @objc func shorten(_ call: CAPPluginCall) { change(call) { $0.shorten(at: .now) } }
     @objc func extend(_ call: CAPPluginCall) { change(call) { $0.extend(at: .now) } }
     @objc func stop(_ call: CAPPluginCall) { change(call) { $0.stop(at: .now) } }
 

@@ -2,7 +2,7 @@ import Foundation
 
 /// A tap outside the web page: on the Watch, the Live Activity, the notification or in Shortcuts. The id makes delivery safe to repeat: each id is acted on once.
 public struct WatchEvent: Codable, Hashable, Sendable, Identifiable {
-    public enum Kind: String, Codable, Sendable { case log, undo, pick }
+    public enum Kind: String, Codable, Sendable { case log, undo, pick, warmup, undoWarmup }
 
     public var id: UUID
     public var at: Date

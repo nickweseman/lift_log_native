@@ -105,6 +105,8 @@ final class LiftLogUITests: XCTestCase {
         allowNotifications()
         XCTAssertTrue(app.webViews.staticTexts["Timer test"].waitForExistence(timeout: 10), "In-app rest bar did not start on 10s test")
         XCTAssertTrue(app.webViews.buttons["Pause"].waitForExistence(timeout: 10))
+        XCTAssertTrue(app.webViews.buttons["-30s"].waitForExistence(timeout: 10), "-30s button missing from rest bar")
+        XCTAssertTrue(app.webViews.buttons["+30s"].waitForExistence(timeout: 10), "+30s button missing from rest bar")
         let activityError = app.webViews.staticTexts.matching(NSPredicate(format: "label BEGINSWITH 'Live Activity:'")).firstMatch
         XCTAssertFalse(activityError.exists, "Unexpected Live Activity error in Settings")
         shot("06-settings-10s-countdown")
@@ -156,6 +158,7 @@ final class LiftLogUITests: XCTestCase {
         XCUIDevice.shared.press(.home)
         try await Task.sleep(for: .seconds(2))
         shot("14-lock-screen")
+        XCTAssertTrue(springboard.staticTexts["OVERTIME"].waitForExistence(timeout: 5), "Lock Screen Live Activity did not flip to OVERTIME (red) at zero")
         // The button on the Lock Screen logs through the app without opening it.
         let log = springboard.buttons.matching(NSPredicate(format: "label BEGINSWITH 'Log set, '")).firstMatch
         XCTAssertTrue(log.waitForExistence(timeout: 5), "No Log button on the Lock Screen")

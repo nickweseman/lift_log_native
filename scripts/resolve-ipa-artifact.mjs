@@ -146,7 +146,7 @@ function runCli() {
   const result = resolveIpaArtifact({
     repo,
     eventName: process.env.EVENT_NAME || process.env.GITHUB_EVENT_NAME || '',
-    githubSha: process.env.GITHUB_SHA || '',
+    githubSha: process.env.HEAD_SHA || process.env.GITHUB_SHA || '',
     inputRunId: process.env.INPUT_RUN_ID || '',
     workflowRunId: process.env.WORKFLOW_RUN_ID || '',
     workflowRunBranch: process.env.WORKFLOW_RUN_BRANCH || '',

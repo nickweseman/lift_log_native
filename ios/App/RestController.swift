@@ -14,8 +14,13 @@ final class RestController {
     private var quick: QuickLog
     private var shownNext: NextSet?
     private var hapticTimer: Timer?
+    private var zeroTimer: Timer?
+    private var zeroBackgroundTask = UIBackgroundTaskIdentifier.invalid
 
     private static let storeKey = "restSession", quickKey = "quickLog"
+    /// iOS grants ~25-30s of background task time; request it when entering background near zero so the
+    /// Live Activity flips to `isOvertime = true` (red) right at 0:00 without waiting for lazy `staleDate`.
+    private static let backgroundZeroWindow: TimeInterval = 35
 
     private init() {
         session = UserDefaults.standard.data(forKey: Self.storeKey)
@@ -37,7 +42,13 @@ final class RestController {
         watch.activate()
         activity.onChange = { [weak self] in self?.notifyPage() }
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.change { $0.dropIfAbandoned(at: .now) } }
+            MainActor.assumeIsolated {
+                self?.endZeroBackgroundTask()
+                self?.change { $0.dropIfAbandoned(at: .now) }
+            }
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated { self?.handleDidEnterBackground() }
         }
         change { $0.dropIfAbandoned(at: .now) }
         #if DEBUG
@@ -63,6 +74,7 @@ final class RestController {
         if let data = try? JSONEncoder().encode(session) { UserDefaults.standard.set(data, forKey: Self.storeKey) }
         showNext()
         watch.send(session)
+        scheduleZeroUpdate()
         scheduleHaptic()
         notifyPage()
     }
@@ -124,7 +136,54 @@ final class RestController {
         return total
     }
 
-    // MARK: Haptics (iOS allows them only while the app is open)
+    // MARK: Zero-crossing Live Activity update & Haptics (iOS allows haptics only while the app is open)
+
+    /// Fires just after `endsAt` so ActivityKit receives a distinct `isOvertime = true` ContentState.
+    private func scheduleZeroUpdate() {
+        zeroTimer?.invalidate()
+        zeroTimer = nil
+        guard let timer = session.current, timer.pausedAt == nil else {
+            endZeroBackgroundTask()
+            return
+        }
+        let wait = timer.endsAt.timeIntervalSinceNow
+        guard wait > 0 else {
+            endZeroBackgroundTask()
+            return
+        }
+        let fireAt = timer.endsAt.addingTimeInterval(0.05)
+        let scheduled = Timer(fire: fireAt, interval: 0, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.showNext()
+                Task { @MainActor [weak self] in
+                    await self?.activity.settled()
+                    self?.endZeroBackgroundTask()
+                }
+            }
+        }
+        RunLoop.main.add(scheduled, forMode: .common)
+        zeroTimer = scheduled
+    }
+
+    private func handleDidEnterBackground() {
+        guard let timer = session.current, timer.pausedAt == nil else { return }
+        let wait = timer.endsAt.timeIntervalSinceNow
+        if wait <= 0 {
+            showNext()
+            return
+        }
+        guard wait <= Self.backgroundZeroWindow, zeroBackgroundTask == .invalid else { return }
+        zeroBackgroundTask = UIApplication.shared.beginBackgroundTask(withName: "rest-overtime") { [weak self] in
+            MainActor.assumeIsolated { self?.endZeroBackgroundTask() }
+        }
+    }
+
+    private func endZeroBackgroundTask() {
+        guard zeroBackgroundTask != .invalid else { return }
+        UIApplication.shared.endBackgroundTask(zeroBackgroundTask)
+        zeroBackgroundTask = .invalid
+    }
 
     func tap() {
         if Settings.haptics { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
@@ -138,6 +197,14 @@ final class RestController {
                 // Late means the app was suspended at the mark: skip it.
                 if Settings.haptics, UIApplication.shared.applicationState == .active, Date.now.timeIntervalSince(mark) < 2 {
                     UINotificationFeedbackGenerator().notificationOccurred(.warning)
+                    if let end = self?.session.current?.endsAt, abs(mark.timeIntervalSince(end)) < 0.5 {
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(150))
+                            if Settings.haptics, UIApplication.shared.applicationState == .active {
+                                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                            }
+                        }
+                    }
                 }
                 self?.scheduleHaptic()
             }

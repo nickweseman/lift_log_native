@@ -14,8 +14,9 @@
   margin: auto;
   padding: 10px 12px;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 10px;
+  gap: 8px 10px;
   background: var(--surface);
   border: 1px solid var(--line-strong);
   border-radius: var(--r-lg);
@@ -26,7 +27,7 @@
   border-color: #ff5a5f;
 }
 .restcopy {
-  flex: 1;
+  flex: 1 1 150px;
   min-width: 0;
   display: grid;
 }
@@ -52,13 +53,16 @@
 .restbtns {
   display: flex;
   gap: 6px;
+  flex: 1 1 auto;
 }
 .restbtns .btn {
+  flex: 1 1 auto;
   min-height: 44px;
-  padding-inline: 10px;
+  padding-inline: 8px;
+  white-space: nowrap;
 }
 body.resting .app {
-  padding-bottom: calc(env(safe-area-inset-bottom) + 200px);
+  padding-bottom: calc(env(safe-area-inset-bottom) + 220px);
 }
 .warmups {
   display: grid;

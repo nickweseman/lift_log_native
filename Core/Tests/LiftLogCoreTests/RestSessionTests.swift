@@ -114,9 +114,63 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
 @Test func controlsDoNothingWithoutARest() {
     var s = RestSession()
     s.togglePause(at: t0)
+    s.shorten(at: t0)
     s.extend(at: t0)
     s.stop(at: t0)
     #expect(s == RestSession())
+}
+
+@Test func shortenSubtracts30sClampsAtZeroAndIsNoOpInOvertime() {
+    var s = resting(120)
+    s.shorten(at: at(10)) // 110 left -> 80 left
+    #expect(s.current!.remaining(at: at(10)) == 80)
+    s.shorten(at: at(70)) // 20 left -> clamped to 0, no fabricated overtime
+    #expect(s.current!.remaining(at: at(70)) == 0)
+    #expect(s.current!.overtime(at: at(70)) == 0)
+    #expect(s.current!.isOver(at: at(70)))
+
+    // Already in overtime (+25s): -30s is a no-op (does not add or erase overtime)
+    s.shorten(at: at(95))
+    #expect(s.current!.overtime(at: at(95)) == 25)
+    #expect(s.totalOvertime(at: at(95)) == 25)
+
+    // +30s still erases overtime and counts down from 30s
+    s.extend(at: at(95))
+    #expect(s.current!.remaining(at: at(95)) == 30)
+    #expect(s.totalOvertime(at: at(95)) == 0)
+
+    // Paused countdown: -30s subtracts while staying paused and clamps at zero
+    var paused = resting(100)
+    paused.togglePause(at: at(40)) // 60 left
+    paused.shorten(at: at(50)) // 30 left
+    #expect(paused.current!.pausedAt == at(40))
+    #expect(paused.current!.remaining(at: at(500)) == 30)
+    paused.shorten(at: at(60)) // 0 left, still paused, 0 overtime
+    #expect(paused.current!.remaining(at: at(500)) == 0)
+    #expect(paused.current!.overtime(at: at(500)) == 0)
+}
+
+@Test func stopForFinalSetBanksOvertimeClearsTimerAndUndoRestores() {
+    var s = resting(120)
+    s.stopForFinalSet(key: "set:a:2", at: at(150)) // 30s over on previous rest
+    #expect(s.current == nil)
+    #expect(s.banked == 30)
+    // Walking between exercises accrues zero additional overtime
+    #expect(s.totalOvertime(at: at(400)) == 30)
+    // Unchecking an unrelated set does nothing
+    s.undoStart(key: "set:a:1")
+    #expect(s.current == nil)
+    // Unchecking the final set restores the previous rest and its overtime
+    s.undoStart(key: "set:a:2")
+    #expect(s.current?.key == "set:a:0")
+    #expect(s.banked == 0)
+    #expect(s.totalOvertime(at: at(160)) == 40)
+    // Completing again then starting next exercise starts fresh while keeping banked overtime
+    s.stopForFinalSet(key: "set:a:2", at: at(160))
+    #expect(s.banked == 40)
+    s.start(key: "warmup:b:0", label: "Curl", kind: .warmup, seconds: 30, at: at(300))
+    #expect(s.current?.key == "warmup:b:0")
+    #expect(s.banked == 40)
 }
 
 @Test func forgottenRestIsDropped() {

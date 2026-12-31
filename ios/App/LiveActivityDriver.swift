@@ -32,10 +32,13 @@ final class LiveActivityDriver {
             for activity in RestActivity.activities { await activity.end(nil, dismissalPolicy: .immediate) }
             return
         }
-        // Going stale at zero is what turns the display red while the app is suspended (see RestFace).
-        let staleDate = timer.pausedAt == nil && timer.endsAt > .now ? timer.endsAt : nil
+        // `isOvertime` makes the zero-crossing ContentState distinct so ActivityKit always re-renders red
+        // when updated at zero or on wake. `staleDate` is kept as a secondary hint for longer suspended rests.
+        let isOver = timer.isOver(at: .now)
+        let staleDate = !isOver && timer.pausedAt == nil ? timer.endsAt : nil
         let content = ActivityContent(
-            state: RestActivityAttributes.ContentState(timer: timer, banked: session.banked, next: next), staleDate: staleDate
+            state: RestActivityAttributes.ContentState(timer: timer, banked: session.banked, next: next, isOvertime: isOver),
+            staleDate: staleDate
         )
         if let live {
             await live.update(content)

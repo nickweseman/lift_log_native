@@ -10,33 +10,50 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 - Everything in the spec is written and on `master`: phone app, Live Activity, Watch logger with complication, and the
   phone-only fallback (Revision 5).
-- First real-device install (2026-12-30 evening, `LiftLog.ipa` from run `52616980388`, commit `f381010`): root cause of
-  issue #9 ("no native features, Settings missing Server/Rest timer, set check starts no timer") was a **PWA vs Native
-  app identity collision** — both the Safari Home Screen PWA and the native app shipped with the exact same Home Screen
-  icon and display name (`Lift Log`), so tapping the existing Home Screen icon opened the synced PWA instead of the
-  newly installed native app. Unzipping `LiftLog.ipa` (`18185901134`) proved all bundled native scripts, Capacitor
-  config, and Swift bridge/plugin code were intact.
+- First real-device install (2026-12-30 evening, `LiftLog.ipa` from run `52616980388`, commit `f381010`): Nick entered
+  the server address in the native app, initially saw the web UI without native sections/timer until cached assets
+  refreshed, and then observed native Settings, in-app rest bar, Dynamic Island on leaving app, and Watch countdown.
+  Real-device testing also surfaced four follow-up defects/requirements: Dynamic Island stayed green in overtime (even
+  after foregrounding), missing `-30s` button in the rest bar, rest timer starting after an exercise's final set,
+  Watch lacking warm-up boxes/sync, and clarifying minimized zero haptics/alerts.
 - Issue #9 fixes (branch `mc/issue-9`):
-  - Distinct native iPhone + Watch app icon with a coral-red-bordered stopwatch badge in the bottom-right corner
-    (unchanged `CFBundleDisplayName` and bundle IDs so WatchBridge reinstalls cleanly over `f381010`).
-  - Settings build footer now reads `Lift Log Native · Build <sha>`, plus an explicit warning if the native bridge is
-    ever absent; fixed `restWasOver` state reset in `drawRestBar()` so consecutive timers always flip red at zero.
-  - Static IPA inspector (`scripts/inspect-ipa.mjs`) now also verifies `public/index.html` wires `native-pre.js`,
-    `rest-rules.js`, `native-ui.js`, `watch-sync.js`, and `#restbar`.
-  - Fixed `LiftLogUITests` set-logging scroll overlap and added a Settings + 10s-test + red-overtime UI test; added
-    Live Activity start (awaiting ActivityKit async content propagation) and Watch payload round-trip tests in
-    `IntentTests`; raised cold-WKWebView warm-up budget in `ios.yml` (`12m` / `420s`).
-  - Hardened WatchConnectivity initial state sync: `PhoneLink` now retries initial state requests and falls back to
-    `transferUserInfo` (cancelling retries on `applicationWillResignActive`); `WatchLink` only caches `lastSent` after
-    `updateApplicationContext` succeeds and responds to `transferUserInfo` state/event deliveries with `resend()`;
-    `pair-test.sh` stops the phone app while watchOS boots, relaunches the warm phone app once both paired simulators
-    have apps installed, polls inside a single Node process, and dumps `DEBUG` WatchConnectivity logs on failure.
-  - Silenced Swift concurrency warnings on `RestController.didChange` / `Settings.didChange`.
-- Tests: 46 Node (`npm test`: 24 web, 3 simulator script, 13 IPA inspection, 6 artifact resolution), 34 shared rules
-  (`Core`), 8 intent tests and 4 UI tests in the iPhone simulator, one paired-simulator phone+Watch script.
+  - **Stale web-asset / cache prevention (A1/A2):** `scripts/build-web.mjs` stamps `?v=<buildSha>` onto every local
+    stylesheet and script URL in `build/public/index.html`; `web/native/native-pre.js` neutralizes upstream
+    `main.js`'s `navigator.serviceWorker.register('./sw.js')` and clears any stale service worker registrations and
+    `CacheStorage` entries; `BridgeViewController` (`WebAssetCache` in `ios/App/LiftLogApp.swift`) clears `URLCache`
+    and WebKit disk/memory/fetch/offline/service-worker caches whenever `LiftLogBuild` changes (fresh install or
+    reinstall-over) while preserving `localStorage`, `IndexedDB`, and cookies. The coral-red stopwatch icon badge is
+    kept as a visual distinction from the Safari PWA.
+  - **Dynamic Island / Live Activity overtime color:** Added explicit `isOvertime: Bool` to
+    `RestActivityAttributes.ContentState` (previously identical before/after zero, so ActivityKit skipped re-rendering
+    red even after foregrounding), prefixed overtime with `+` (`Text("+\(endsAt, style: .timer)")`), and added a
+    zero-crossing timer + bounded `beginBackgroundTask` (<=35s window) in `RestController`. Platform limit: for long
+    rests suspended >30s without APNs push (unavailable on free signing) or `HKWorkoutSession` (HealthKit out of
+    scope), iOS evaluates `staleDate` lazily, so the digits flip to count-up at exact zero and the red color updates
+    when iOS evaluates `staleDate` or on any wake/app open.
+  - **In-app rest bar `-30s` control:** Added `RestSession.shorten(at:)`, `LiftLogPlugin.shorten`, and `-30s` beside
+    `+30s` in `drawRestBar()`. Rule: subtracts 30s from remaining countdown, clamping at zero (never invents overtime);
+    no-op when already in overtime (`+30s` still erases accrued overtime by design).
+  - **Stop timer after final working set:** Added `RestSession.stopForFinalSet(key:at:)` and `Workout.Change.loggedFinal`
+    so checking off the last remaining set of an exercise (phone or Watch) banks prior rest overtime and clears the
+    timer (no countdown, no overtime accrual between exercises; unchecking restores the prior rest).
+  - **Watch warm-ups:** Added `Workout.WarmupStep`, `bodyPart`, `WatchEvent.Kind.warmup` / `.undoWarmup`, warm-up
+    progress boxes + `WU x/y` button + undo + `Set 1` skip in `SetLogger.swift`, and bidirectional sync in
+    `watch-sync.js` / `native-ui.js` (zero working-set data written).
+  - **Minimized zero alert / haptics limit:** Suspended iOS apps cannot invoke Core Haptics / `UINotificationFeedbackGenerator`
+    and Live Activities have no standalone haptic trigger. `RestNotifier` schedules a local notification at zero with
+    `silence.wav` (silent vibration on phone when allowed, or Watch tap when phone is locked); Watch `RestHaptics`
+    taps at zero when the Watch app is open via `physical-therapy` `WKExtendedRuntimeSession`. Foreground zero haptic
+    strengthened with `.warning` + `.heavy`. Device haptic strength remains UNVERIFIED until retest.
+  - **CI PR build SHA & paired-simulator hardening:** `ios.yml` and `ipa-inspect.yml` now stamp and inspect
+    `github.event.pull_request.head.sha || github.sha` (fixing PR merge-commit SHA mismatch); hardened
+    WatchConnectivity initial sync retry + `transferUserInfo` fallback in `PhoneLink` / `WatchLink` and extended
+    `pair-test.sh` / `Debug.swift` to verify 3/3 Watch warm-ups confirmed by phone before Set 1/2 + undo.
+- Tests: 51 Node (`npm test`: 29 web, 3 simulator script, 13 IPA inspection, 6 artifact resolution), 39 shared rules
+  (`Core`), 11 intent tests and 4 UI tests in the iPhone simulator, one paired-simulator phone+Watch script.
 - Linux IPA static inspection: `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` and
   `scripts/ipa-parsers.mjs` on `ubuntu-latest` against built unsigned IPAs (see `docs/ipa-inspection.md`). Real-device
-  criteria remain UNVERIFIED until Nick retests with the new IPA and opens the timer-badged native app icon.
+  criteria for the new build remain UNVERIFIED until Nick reinstalls and retests.
 
 | Criterion | Result | Evidence |
 | --- | --- | --- |
@@ -81,9 +98,11 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
   The API replaces the whole database, last write wins: the native app has the same overlap risk as two PWA devices.
 - **Timer.** `Core/RestSession.swift` holds all rules, as dates, so nothing depends on the app staying awake.
   `RestController` owns the one instance and sends each change to the Live Activity, the Watch and the page.
-- **Flip at zero.** `Text(date, style: .timer)` counts down and then up by itself; the content's `staleDate` is set
-  to zero time, which makes iOS redraw it in red. The spec suggested `TimelineView`; Live Activities do not
-  redraw on a timeline.
+- **Flip at zero.** `Text(date, style: .timer)` counts down and then up by itself. `ContentState.isOvertime` flips
+  from `false` to `true` at zero via `RestController`'s zero timer (kept alive across zero for short rests <=35s via
+  `beginBackgroundTask`) or on wake/foreground, guaranteeing a distinct `ContentState` so ActivityKit redraws red
+  (`+0:01` / `OVERTIME`). `staleDate` is also set to zero as a secondary hint, though iOS evaluates `staleDate` lazily
+  when suspended >30s without APNs push or `HKWorkoutSession`.
 - **Sets logged outside the page** (Watch, Live Activity, notification, Shortcuts) are all the same `WatchEvent` with a
   UUID. Swift applies it to its copy of the workout at once (`Workout.apply`), starts the rest, and keeps the event in
   a journal on disk. The page saves it with the web app's own code (`watch-sync.js`) and confirms it. Only the page

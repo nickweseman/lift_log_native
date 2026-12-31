@@ -26,6 +26,7 @@ jobs:
         id: artifact
         env:
           GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
           INPUT_RUN_ID: ${{ github.event.inputs.run_id }}
           EVENT_NAME: ${{ github.event_name }}
           WORKFLOW_RUN_ID: ${{ github.event.workflow_run.id }}

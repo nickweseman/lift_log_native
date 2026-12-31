@@ -1,7 +1,8 @@
 #!/bin/bash
 # macOS CI only. Runs the phone app and the Watch app in two paired simulators with invented data: the Watch
-# logs two sets and undoes the second (TestScript in ios/Watch/Debug.swift); the backend must end up with
-# exactly the first. Usage: pair-test.sh <phone app> <watch app> <OS version> <phone sim name> <watch sim name>
+# ticks warm-ups 1..3 (confirming with the phone while writing zero working sets), then logs two sets and
+# undoes the second (TestScript in ios/Watch/Debug.swift); the backend must end up with exactly the first.
+# Usage: pair-test.sh <phone app> <watch app> <OS version> <phone sim name> <watch sim name>
 set -uo pipefail
 mkdir -p build/shots
 . "$(dirname "$0")/sim.sh"
@@ -94,7 +95,7 @@ for (let i = 1; i <= 150; i++) {
       if (now) shot(String(i));
     }
     if (seen === " [] [11] [11,12] [11]") {
-      console.log("PASS  Watch log, log, undo reached the backend in order");
+      console.log("PASS  Watch warm-ups (3/3 confirmed) + log, log, undo reached the backend in order");
       process.exit(0);
     }
   } catch {}
@@ -104,3 +105,4 @@ shot("end");
 console.error(`saw:${seen}`);
 process.exit(1);
 ' "$phone" "$watch" || fail "paired watch sequence did not complete"
+dump_logs

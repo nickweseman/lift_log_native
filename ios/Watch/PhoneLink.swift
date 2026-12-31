@@ -24,6 +24,7 @@ final class PhoneLink: NSObject, ObservableObject {
     private var retryTask: Task<Void, Never>?
     #if DEBUG
     private let logger = Logger(subsystem: "com.nickweseman.liftlog", category: "watch")
+    var confirmedState: PhoneState { phone }
     #endif
 
     private static let phoneKey = "phoneState", outboxKey = "outbox"
@@ -64,6 +65,14 @@ final class PhoneLink: NSObject, ObservableObject {
 
     func log(_ exercise: Workout.Exercise, set: Int, reps: Int, repsL: Int?) {
         post(WatchEvent(at: .now, kind: .log, exercise: exercise.id, set: set, reps: reps, repsL: repsL), haptic: .success)
+    }
+
+    func warmup(_ exercise: Workout.Exercise, step: Int) {
+        post(WatchEvent(at: .now, kind: .warmup, exercise: exercise.id, set: step), haptic: .success)
+    }
+
+    func undoWarmup(_ exercise: Workout.Exercise, step: Int) {
+        post(WatchEvent(at: .now, kind: .undoWarmup, exercise: exercise.id, set: step), haptic: .click)
     }
 
     func undo(_ last: Workout.LoggedSet) {
@@ -148,7 +157,10 @@ final class PhoneLink: NSObject, ObservableObject {
             outbox.removeAll { next.handled.contains($0.id) }
             if outbox.isEmpty { note = nil }
             #if DEBUG
-            logger.info("received exercises=\(next.workout.exercises.count) handled=\(next.handled.count) outbox=\(self.outbox.count)")
+            let cur = next.workout.currentExercise
+            let wuDone = cur?.completedWarmups ?? 0
+            let wuTotal = cur?.warmups.count ?? 0
+            logger.info("received exercises=\(next.workout.exercises.count) handled=\(next.handled.count) outbox=\(self.outbox.count) wu=\(wuDone)/\(wuTotal) logged=\(cur?.loggedCount ?? 0)")
             #endif
             refresh()
             if !phone.workout.exercises.isEmpty && outbox.isEmpty {
@@ -196,4 +208,5 @@ extension PhoneLink: WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext context: [String: Any]) { receive(context) }
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) { receive(message) }
+    nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) { receive(userInfo) }
 }

@@ -48,7 +48,7 @@ function drawRestBar() {
   const t = native.timer,
     d = restDisplay(t, native.banked);
   restWasOver = d.over;
-  bar.innerHTML = `<div class="restbox ${d.over ? 'over' : ''}"><div class="restcopy"><span class="restlabel">${esc(t.label)}${t.kind === 'warmup' ? ' · warm-up' : ''}</span><strong class="resttime" id="restTime" role="timer">${d.text}</strong><span class="resttotal" id="restTotal">Session overtime ${d.total}</span></div><div class="restbtns"><button class="btn subtle small" onclick="nativeRun('togglePause')">${d.paused ? 'Resume' : 'Pause'}</button><button class="btn subtle small" onclick="nativeRun('extend')">+30s</button><button class="btn subtle small" onclick="nativeRun('stop')">Stop</button></div></div>`;
+  bar.innerHTML = `<div class="restbox ${d.over ? 'over' : ''}"><div class="restcopy"><span class="restlabel">${esc(t.label)}${t.kind === 'warmup' ? ' · warm-up' : ''}</span><strong class="resttime" id="restTime" role="timer">${d.text}</strong><span class="resttotal" id="restTotal">Session overtime ${d.total}</span></div><div class="restbtns"><button class="btn subtle small" onclick="nativeRun('togglePause')">${d.paused ? 'Resume' : 'Pause'}</button><button class="btn subtle small" onclick="nativeRun('shorten')">-30s</button><button class="btn subtle small" onclick="nativeRun('extend')">+30s</button><button class="btn subtle small" onclick="nativeRun('stop')">Stop</button></div></div>`;
 }
 
 function tickRestBar() {
@@ -71,14 +71,19 @@ const webToggle = toggle;
 toggle = function (id, i) {
   const before = !!sets(id)[i]?.logged;
   webToggle(id, i);
-  const after = !!sets(id)[i]?.logged;
+  const rows = sets(id);
+  const after = !!rows[i]?.logged;
   if (before === after) return;
   noteLogged(id, i);
   const e = ex(id),
     key = `set:${id}:${i}`;
   if (after) {
     claimFirst(e);
-    nativeRun('startRest', { key, label: e.name, kind: 'working', seconds: restTarget(e) });
+    if (rows.some((r) => !r.logged)) {
+      nativeRun('startRest', { key, label: e.name, kind: 'working', seconds: restTarget(e) });
+    } else {
+      nativeRun('stopForFinalSet', { key });
+    }
   } else nativeRun('undoRest', { key });
 };
 
@@ -88,6 +93,7 @@ function toggleWarmup(id, i) {
     key = `warmup:${id}:${i}`;
   if (!step) return;
   setWarmup(e, i, !step.done);
+  publishWorkout();
   render();
   if (!step.done) nativeRun('startRest', { key, label: e.name, kind: 'warmup', seconds: step.seconds });
   else nativeRun('undoRest', { key });
@@ -119,6 +125,7 @@ function changeRest(id, direction) {
 
 function changePart(id, part) {
   setExercisePref(id, { part });
+  publishWorkout();
   render();
 }
 

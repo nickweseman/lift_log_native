@@ -12,6 +12,7 @@ concurrency:
   cancel-in-progress: true
 env:
   DEVELOPER_DIR: /Applications/Xcode_27.2.app/Contents/Developer
+  HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 jobs:
   # Build-only IPA packaging runs in ipa-build.yml (IPA Build) so artifact delivery never waits on simulator tests.
   # Every step that can hang has its own limit, well inside the job's: a job that runs out uploads nothing.
@@ -21,7 +22,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Generate the project
-        run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
+        run: npm ci && BUILD_SHA="${HEAD_SHA::7}" npm run web:build && brew install --quiet xcodegen && xcodegen
       - name: Intent tests and Smart Stack screenshots
         timeout-minutes: 18
         run: |
@@ -72,7 +73,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Generate the project
-        run: npm ci && npm run web:build && brew install --quiet xcodegen && xcodegen
+        run: npm ci && BUILD_SHA="${HEAD_SHA::7}" npm run web:build && brew install --quiet xcodegen && xcodegen
       - name: Build both apps
         run: |
           xcrun simctl list devices available | grep -iE 'watch|iphone 18' || true

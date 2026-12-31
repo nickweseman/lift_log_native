@@ -1,5 +1,6 @@
 import Capacitor
 import SwiftUI
+import WebKit
 
 @main
 struct LiftLogApp: App {
@@ -55,12 +56,59 @@ enum PageHost {
     #endif
 }
 
+/// Purges WKWebView asset/network caches on fresh install or reinstall-over when LiftLogBuild changes,
+/// while explicitly preserving localStorage, IndexedDB, and cookies (workouts, rest targets, warm-ups).
+@MainActor
+enum WebAssetCache {
+    static let lastBuildKey = "lastLoadedBuild"
+    static let cacheDataTypes: Set<String> = [
+        WKWebsiteDataTypeDiskCache,
+        WKWebsiteDataTypeMemoryCache,
+        WKWebsiteDataTypeOfflineWebApplicationCache,
+        WKWebsiteDataTypeFetchCache,
+        WKWebsiteDataTypeServiceWorkerRegistrations,
+    ]
+
+    static var currentBuild: String {
+        Bundle.main.object(forInfoDictionaryKey: "LiftLogBuild") as? String ?? "dev"
+    }
+
+    static func needsPurge(currentBuild: String = currentBuild, defaults: UserDefaults = .standard) -> Bool {
+        defaults.string(forKey: lastBuildKey) != currentBuild
+    }
+
+    static func markLoaded(build: String = currentBuild, defaults: UserDefaults = .standard) {
+        defaults.set(build, forKey: lastBuildKey)
+    }
+}
+
 final class BridgeViewController: CAPBridgeViewController {
+    private var purgedForCurrentBuild = false
+
     override func capacitorDidLoad() {
         addBootScript()
         bridge?.registerPluginInstance(LiftLogPlugin())
         NotificationCenter.default.addObserver(forName: Settings.didChange, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.addBootScript() }
+        }
+        purgeAssetCacheIfNeeded()
+    }
+
+    private func purgeAssetCacheIfNeeded() {
+        let build = WebAssetCache.currentBuild
+        guard !purgedForCurrentBuild, WebAssetCache.needsPurge(currentBuild: build) else { return }
+        purgedForCurrentBuild = true
+        URLCache.shared.removeAllCachedResponses()
+        WKWebsiteDataStore.default().removeData(ofTypes: WebAssetCache.cacheDataTypes, modifiedSince: .distantPast) { [weak self] in
+            MainActor.assumeIsolated {
+                WebAssetCache.markLoaded(build: build)
+                guard let self, let webView = self.webView else { return }
+                if let url = self.bridge?.config.appStartServerURL {
+                    _ = webView.load(URLRequest(url: url, cachePolicy: .reloadIgnoringLocalAndRemoteCacheData, timeoutInterval: 60))
+                } else {
+                    webView.reloadFromOrigin()
+                }
+            }
         }
     }
 

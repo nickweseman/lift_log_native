@@ -63,8 +63,9 @@ export async function loadApp({ boot, data = sampleState(), storage = {}, now, w
   const context = vm.createContext(sandbox);
   if (now) vm.runInContext(`(() => { const R = Date; let t = new R('${now}').getTime(); globalThis.setNow = (s) => (t = new R(s).getTime());
     globalThis.Date = class extends R { constructor(...a) { a.length ? super(...a) : super(t); } static now() { return t; } }; })()`, context);
-  const html = nativeIndex(readFileSync(path.join(ROOT, 'web/upstream/index.html'), 'utf8'), { preview: withPlugin });
-  for (const [, src] of html.matchAll(/<script src="([^"]+)"><\/script>/g)) {
+  const html = nativeIndex(readFileSync(path.join(ROOT, 'web/upstream/index.html'), 'utf8'), { preview: withPlugin, buildSha: boot?.build || 'abc1234' });
+  for (const [, rawSrc] of html.matchAll(/<script src="([^"]+)"><\/script>/g)) {
+    const src = rawSrc.split('?')[0];
     const file = src === 'native/preview-plugin.js' ? 'web/preview-plugin.js'
       : src.startsWith('native/') ? 'web/' + src : 'web/upstream/' + src;
     vm.runInContext(readFileSync(path.join(ROOT, file), 'utf8'), context, { filename: file });

@@ -190,6 +190,11 @@ extension WatchLink: WCSessionDelegate {
         Task { @MainActor in handle(received) }
     }
 
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        let received = ReceivedMessage(values: message, reply: nil)
+        Task { @MainActor in handle(received) }
+    }
+
     nonisolated func session(_ session: WCSession, didReceiveUserInfo info: [String: Any]) {
         let received = ReceivedMessage(values: info, reply: nil)
         Task { @MainActor in handle(received) }

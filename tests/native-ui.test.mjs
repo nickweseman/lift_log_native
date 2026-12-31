@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
+import { nativeIndex, ROOT } from '../scripts/build-web.mjs';
 import { loadApp, settle } from './helpers.mjs';
 import { sampleState } from '../server/mock-server.mjs';
 
@@ -184,4 +187,118 @@ test('timer text: countdown, overtime, pause, session total', async () => {
   assert.deepEqual(show({ ...t, endsAt: 35000, kind: 'warmup' }, 60).total, '1:00');
   assert.deepEqual(show({ ...t, pausedAt: 150000 }).text, '0:40');
   assert.equal(app.run('clock(3725)'), '1:02:05');
+});
+
+test('-30s button appears beside +30s, subtracts 30s, clamps at zero, and is a no-op in overtime', async () => {
+  const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)"); // 150s (2:30)
+  await settle();
+  const bar = app.html('restbar');
+  assert.match(bar, />-30s<\/button><button[^>]*>\+30s<\/button>/);
+
+  await app.run("nativeRun('shorten')"); // 2:00
+  assert.match(app.html('restbar'), />2:00</);
+
+  // Move to 15s left, tap -30s -> clamps to 0:00 (not +0:15 fake overtime)
+  app.run("setNow('2026-12-30T18:01:45.000Z')");
+  await app.run("nativeRun('shorten')");
+  assert.match(app.html('restbar'), /\+0:00/);
+  assert.match(app.html('restbar'), /Session overtime 0:00/);
+
+  // Advance 20s into overtime -> -30s is a no-op (keeps +0:20), +30s erases overtime back to 0:30
+  app.run("setNow('2026-12-30T18:02:05.000Z'); tickRestBar()");
+  assert.equal(app.el('restTime').textContent, '+0:20');
+  await app.run("nativeRun('shorten')");
+  assert.match(app.html('restbar'), /\+0:20/);
+  await app.run("nativeRun('extend')");
+  assert.match(app.html('restbar'), />0:30</);
+  assert.match(app.html('restbar'), /Session overtime 0:00/);
+});
+
+test('checking off the final working set stops the rest timer and freezes session overtime between exercises', async () => {
+  const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1')");
+  // Set 1 (0 of 3): starts 2:30 rest
+  app.run("toggle('t1', 0)");
+  await settle();
+  assert.equal(app.calls('startRest').length, 1);
+  assert.equal(app.classes.has('resting'), true);
+
+  // Set 2 (1 of 3) at +20s overtime: starts 2:30 rest, banks 20s
+  app.run("setNow('2026-12-30T18:02:50.000Z'); toggle('t1', 1)");
+  await settle();
+  assert.equal(app.calls('startRest').length, 2);
+  assert.equal(app.json('native.banked'), 20);
+
+  // Final set (2 of 3) at +15s overtime on set 2's rest: stops timer (no 3rd startRest), banks 15s (total 35s)
+  app.run("setNow('2026-12-30T18:05:35.000Z'); toggle('t1', 2)");
+  await settle();
+  assert.equal(app.calls('startRest').length, 2);
+  assert.deepEqual(app.calls('stopForFinalSet'), [{ key: 'set:t1:2' }]);
+  assert.equal(app.json('native.timer'), null);
+  assert.equal(app.json('native.banked'), 35);
+  assert.equal(app.html('restbar'), '');
+  assert.equal(app.classes.has('resting'), false);
+
+  // Time spent moving to the next exercise does not add overtime; next exercise warm-up starts fresh
+  app.run("setNow('2026-12-30T18:10:00.000Z'); openEx('t2'); toggleWarmup('t2', 0)");
+  await settle();
+  assert.equal(app.calls('startRest').length, 3);
+  assert.equal(app.json('native.timer.kind'), 'warmup');
+  assert.equal(app.json('native.banked'), 35);
+});
+
+test('unchecking the final working set restores the previous rest timer', async () => {
+  const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0); toggle('t1', 1)");
+  await settle();
+  app.run("setNow('2026-12-30T18:03:00.000Z'); toggle('t1', 2)");
+  await settle();
+  assert.equal(app.json('native.timer'), null);
+  app.run("toggle('t1', 2)");
+  await settle();
+  assert.equal(app.json('native.timer.key'), 'set:t1:1');
+  assert.equal(app.json('native.banked'), 0);
+});
+
+test('build stamps version query params on bundled assets and native-pre neutralizes service workers and caches', async () => {
+  const built = nativeIndex(readFileSync(path.join(ROOT, 'web/upstream/index.html'), 'utf8'), { buildSha: 'deadbee' });
+  assert.ok(!built.includes('manifest.webmanifest'));
+  for (const asset of [
+    'css/app.css?v=deadbee',
+    'native/native.css?v=deadbee',
+    'native/native-pre.js?v=deadbee',
+    'native/rest-rules.js?v=deadbee',
+    'native/native-ui.js?v=deadbee',
+    'native/watch-sync.js?v=deadbee',
+    'js/main.js?v=deadbee',
+  ]) {
+    assert.ok(built.includes(asset), `expected versioned asset ${asset} in index.html`);
+  }
+
+  // Verify native-pre.js neutralizes navigator.serviceWorker.register and cleans stale SW + CacheStorage
+  let unregistered = 0;
+  const deletedCaches = [];
+  let realRegisterCalled = false;
+  const fakeSW = {
+    register: () => {
+      realRegisterCalled = true;
+      return Promise.resolve();
+    },
+    getRegistrations: () => Promise.resolve([{ unregister: () => ((unregistered += 1), Promise.resolve(true)) }]),
+  };
+  const fakeCaches = {
+    keys: () => Promise.resolve(['pf-lift-log-old']),
+    delete: (k) => (deletedCaches.push(k), Promise.resolve(true)),
+  };
+  const preSrc = readFileSync(path.join(ROOT, 'web/native/native-pre.js'), 'utf8');
+  const fakeStorage = { getItem: () => null, setItem() {}, removeItem() {} };
+  const fn = new Function('window', 'navigator', 'caches', 'localStorage', preSrc);
+  const win = { fetch: async () => new Response('{}'), __liftlogBoot: {} };
+  fn(win, { serviceWorker: fakeSW }, fakeCaches, fakeStorage);
+  await fakeSW.register('./sw.js');
+  await settle();
+  assert.equal(realRegisterCalled, false, 'upstream sw.js registration must be neutralized');
+  assert.equal(unregistered, 1, 'existing service worker registration must be unregistered');
+  assert.deepEqual(deletedCaches, ['pf-lift-log-old'], 'stale CacheStorage entries must be deleted');
 });

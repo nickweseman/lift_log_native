@@ -13,6 +13,27 @@ function nativeCall(method, options = {}) {
 }
 
 (() => {
+  // Neutralize upstream main.js's service worker registration and clear any leftover SW/CacheStorage entries:
+  // assets are bundled inside the iOS app and must never be shadowed by a cached web shell.
+  if ('serviceWorker' in navigator && navigator.serviceWorker) {
+    try {
+      navigator.serviceWorker
+        .getRegistrations?.()
+        .then((regs) => Promise.all(regs.map((r) => r.unregister().catch(() => {}))))
+        .catch(() => {});
+      Object.defineProperty(navigator.serviceWorker, 'register', {
+        configurable: true,
+        value: () => Promise.resolve(null),
+      });
+    } catch {}
+  }
+  if (typeof caches !== 'undefined' && caches?.keys) {
+    caches
+      .keys()
+      .then((keys) => Promise.all(keys.map((k) => caches.delete(k).catch(() => {}))))
+      .catch(() => {});
+  }
+
   const CODE_KEY = 'pf-liftlog-v2:sync-code'; // SYNC_CODE_KEY in store.js
   let code = nativeBoot.code || '';
   const proto = Object.getPrototypeOf(localStorage);

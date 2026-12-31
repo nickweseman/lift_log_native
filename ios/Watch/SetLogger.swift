@@ -11,6 +11,7 @@ struct SetLogger: View {
     @State private var repsL = 0
     @State private var editingLeft = false
     @State private var crown = 0.0
+    @State private var skipWarmups = false
     @FocusState private var focused: Bool
 
     /// When this changes, the counters start over from the planned reps.
@@ -20,6 +21,7 @@ struct SetLogger: View {
 
     var body: some View {
         let next = exercise.next
+        let warmupIndex = exercise.loggedCount == 0 && !skipWarmups ? exercise.nextWarmupIndex : nil
         VStack(spacing: 3) {
             Button(action: pick) {
                 HStack(spacing: 4) {
@@ -30,25 +32,29 @@ struct SetLogger: View {
             .buttonStyle(.plain)
             .accessibilityHint("Choose another exercise")
             RestLine()
-            Text(["Set \(next.index + 1)", next.row.weight].filter { !$0.isEmpty }.joined(separator: " · "))
-                .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
-            HStack(spacing: 4) {
-                step("minus", -1)
-                counters(sided: next.row.repsL != nil).frame(maxWidth: .infinity)
-                step("plus", 1)
-            }
-            HStack(spacing: 6) {
-                if let last = phone.state.workout.logged.last {
-                    Button { phone.undo(last) } label: { Image(systemName: "arrow.uturn.backward") }
-                        .frame(width: 46)
-                        .accessibilityLabel("Undo last set")
+            if let warmupIndex {
+                warmupBody(index: warmupIndex, step: exercise.warmups[warmupIndex])
+            } else {
+                Text(["Set \(next.index + 1)", next.row.weight].filter { !$0.isEmpty }.joined(separator: " · "))
+                    .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
+                HStack(spacing: 4) {
+                    step("minus", -1)
+                    counters(sided: next.row.repsL != nil).frame(maxWidth: .infinity)
+                    step("plus", 1)
                 }
-                Button { phone.log(exercise, set: next.index, reps: reps, repsL: next.row.repsL == nil ? nil : repsL) } label: {
-                    Label("Log", systemImage: "checkmark").frame(maxWidth: .infinity)
+                HStack(spacing: 6) {
+                    if let last = phone.state.workout.logged.last {
+                        Button { phone.undo(last) } label: { Image(systemName: "arrow.uturn.backward") }
+                            .frame(width: 46)
+                            .accessibilityLabel("Undo last set")
+                    }
+                    Button { phone.log(exercise, set: next.index, reps: reps, repsL: next.row.repsL == nil ? nil : repsL) } label: {
+                        Label("Log", systemImage: "checkmark").frame(maxWidth: .infinity)
+                    }
+                    .tint(.green)
                 }
-                .tint(.green)
+                .controlSize(.small)
             }
-            .controlSize(.small)
             if let note = phone.note {
                 Text(note).font(.caption2).foregroundStyle(.orange).lineLimit(1).minimumScaleFactor(0.7)
             }
@@ -59,12 +65,60 @@ struct SetLogger: View {
                               isContinuous: false, isHapticFeedbackEnabled: true)
         .onAppear { focused = true }
         .onChange(of: crown) { set(Int(crown.rounded())) }
+        .onChange(of: exercise.id) { skipWarmups = false }
         .onChange(of: Target(exercise: exercise.id, set: next.index, reps: next.row.reps, repsL: next.row.repsL), initial: true) { _, target in
             reps = max(1, target.reps)
             repsL = max(1, target.repsL ?? target.reps)
             editingLeft = false
             crown = Double(reps)
         }
+    }
+
+    @ViewBuilder private func warmupBody(index: Int, step: Workout.WarmupStep) -> some View {
+        HStack(spacing: 6) {
+            ForEach(exercise.warmups.indices, id: \.self) { i in
+                let done = exercise.warmups[i].done
+                ZStack {
+                    RoundedRectangle(cornerRadius: 6)
+                        .fill(done ? Color.green : (i == index ? Color.green.opacity(0.25) : Color.gray.opacity(0.2)))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6)
+                                .stroke(i == index ? Color.green : Color.clear, lineWidth: 1.5)
+                        )
+                    if done {
+                        Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(.black)
+                    } else {
+                        Text("\(i + 1)").font(.caption2.weight(.bold))
+                            .foregroundStyle(i == index ? Color.green : Color.secondary)
+                    }
+                }
+                .frame(width: 24, height: 22)
+                .accessibilityLabel("Warm-up \(i + 1), \(done ? "done" : "pending")")
+            }
+        }
+        Text(step.label)
+            .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
+        HStack(spacing: 4) {
+            if index > 0 {
+                Button { phone.undoWarmup(exercise, step: index - 1) } label: {
+                    Image(systemName: "arrow.uturn.backward")
+                }
+                .frame(width: 36)
+                .accessibilityLabel("Undo warm-up \(index)")
+            }
+            Button { phone.warmup(exercise, step: index) } label: {
+                Label("WU \(index + 1)/\(exercise.warmups.count) · \(Int(step.seconds))s", systemImage: "checkmark")
+                    .frame(maxWidth: .infinity)
+            }
+            .tint(.green)
+            .accessibilityLabel("Complete warm-up \(index + 1)")
+            Button { skipWarmups = true } label: {
+                Text("Set 1").font(.caption2)
+            }
+            .frame(width: 44)
+            .accessibilityLabel("Skip warm-ups to set 1")
+        }
+        .controlSize(.small)
     }
 
     private var value: Int { editingLeft ? repsL : reps }

@@ -1,6 +1,7 @@
 import ActivityKit
 import LiftLogCore
 import SwiftUI
+import WebKit
 import XCTest
 @testable import LiftLog
 
@@ -119,20 +120,93 @@ final class IntentTests: XCTestCase {
         var session = RestSession()
         let start = Date.now
         session.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 150, at: start)
+        let warmups: [Workout.WarmupStep] = [
+            .init(label: "10 reps @ 25%", seconds: 30, done: true),
+            .init(label: "5 reps @ 50%", seconds: 60, done: false),
+            .init(label: "3 reps @ 75%", seconds: 60, done: false),
+        ]
         let workout = Workout(category: "Back", current: "t1", exercises: [
             .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: [
                 .init(weight: "135 lb", reps: 8, logged: true),
                 .init(weight: "135 lb", reps: 8, logged: false),
-            ]),
+            ], bodyPart: "Back", warmups: warmups),
         ])
         let payload = PhoneState(workout: workout, rest: session, handled: [], haptics: true)
         let encoded = try XCTUnwrap(WatchMessage.encode(fitting: payload))
         let decoded = try XCTUnwrap(WatchMessage.decode(PhoneState.self, from: encoded))
         XCTAssertEqual(decoded.workout.currentExercise?.name, "Test row")
         XCTAssertEqual(decoded.workout.currentExercise?.loggedCount, 1)
+        XCTAssertEqual(decoded.workout.currentExercise?.bodyPart, "Back")
+        XCTAssertEqual(decoded.workout.currentExercise?.warmups, warmups)
         XCTAssertEqual(decoded.rest.current?.label, "Test row")
         XCTAssertEqual(decoded.rest.current?.kind, .working)
         XCTAssertEqual(try XCTUnwrap(decoded.rest.current).remaining(at: start), 150, accuracy: 0.5)
+    }
+
+    func testWebAssetCachePurgesOnlyCachesOnBuildChange() {
+        let suite = "liftlog.test.webcache.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        XCTAssertTrue(WebAssetCache.needsPurge(currentBuild: "aaa1111", defaults: defaults))
+        WebAssetCache.markLoaded(build: "aaa1111", defaults: defaults)
+        XCTAssertFalse(WebAssetCache.needsPurge(currentBuild: "aaa1111", defaults: defaults))
+        XCTAssertTrue(WebAssetCache.needsPurge(currentBuild: "bbb2222", defaults: defaults))
+
+        // Must never wipe localStorage, IndexedDB, or cookies (workout data and local rest prefs).
+        XCTAssertFalse(WebAssetCache.cacheDataTypes.contains(WKWebsiteDataTypeLocalStorage))
+        XCTAssertFalse(WebAssetCache.cacheDataTypes.contains(WKWebsiteDataTypeIndexedDBDatabases))
+        XCTAssertFalse(WebAssetCache.cacheDataTypes.contains(WKWebsiteDataTypeCookies))
+        XCTAssertTrue(WebAssetCache.cacheDataTypes.contains(WKWebsiteDataTypeDiskCache))
+        XCTAssertTrue(WebAssetCache.cacheDataTypes.contains(WKWebsiteDataTypeServiceWorkerRegistrations))
+    }
+
+    func testLiveActivityOvertimeStateFlipsColorAndStatus() async throws {
+        let futureTimer = RestTimer(key: "k", label: "Test row", kind: .working, startedAt: .now, endsAt: .now.addingTimeInterval(60))
+        let countdownFace = RestFace(.init(timer: futureTimer, banked: 0, next: nil, isOvertime: false), isStale: false)
+        let overtimeFace = RestFace(.init(timer: futureTimer, banked: 0, next: nil, isOvertime: true), isStale: false)
+        XCTAssertFalse(countdownFace.isOver)
+        XCTAssertEqual(countdownFace.status, "Rest")
+        XCTAssertTrue(overtimeFace.isOver)
+        XCTAssertEqual(overtimeFace.status, "OVERTIME")
+        XCTAssertNotEqual(countdownFace.color, overtimeFace.color)
+
+        // Short 2s rest crosses zero while awake: zeroTimer must push `isOvertime = true` into ActivityKit.
+        rest.change { $0.start(key: "test", label: "Zero flip", kind: .test, seconds: 2, at: .now) }
+        await RestCommands.settle()
+        if ActivityAuthorizationInfo().areActivitiesEnabled {
+            let live = await waitForLiveActivity(label: "Zero flip")
+            XCTAssertNotNil(live)
+            XCTAssertEqual(live?.content.state.isOvertime, false)
+            let deadline = ContinuousClock.now + .seconds(6)
+            var flipped = false
+            while ContinuousClock.now < deadline {
+                if let current = Activity<RestActivityAttributes>.activities.first(where: { $0.content.state.timer.label == "Zero flip" }),
+                   current.content.state.isOvertime {
+                    flipped = true
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            XCTAssertTrue(flipped, "Expected ActivityKit ContentState.isOvertime to flip to true at zero")
+        }
+    }
+
+    func testFinalWorkingSetStopsRestTimer() async throws {
+        // Log sets 0 and 1 (each starts a rest), then log final set 2 (must stop the rest and bank overtime).
+        for expectedSet in 0..<2 {
+            let next = try XCTUnwrap(rest.next)
+            XCTAssertEqual(next.set, expectedSet)
+            _ = try await LogSetIntent(next).perform()
+            XCTAssertNotNil(rest.session.current)
+        }
+        // Simulate 25s overtime on set 1's rest before final set 2 is logged.
+        rest.change { $0.start(key: "set:t1:1", label: "Test row", kind: .working, seconds: 60, at: .now.addingTimeInterval(-85)) }
+        let finalSet = try XCTUnwrap(rest.next)
+        XCTAssertEqual(finalSet.set, 2)
+        _ = try await LogSetIntent(finalSet).perform()
+        XCTAssertNil(rest.session.current, "Rest timer must stop after the final working set")
+        XCTAssertEqual(rest.session.banked, 25, accuracy: 3)
     }
 
     /// The Watch draws this layout itself, so here it is drawn at the Smart Stack's documented sizes.
