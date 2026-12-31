@@ -1,7 +1,7 @@
 # Issue #21 — Additive Nullable Session Timer Stats (`timer`)
 
 Date: 2026-12-31
-Branch: `mc/issue-21` (PR #27), rebased onto `master` @ `b32ae29`
+Branch: `mc/issue-21` (PR #27), rebased onto `master` @ `b69d059`
 
 ## What Changed
 
@@ -11,9 +11,11 @@ Branch: `mc/issue-21` (PR #27), rebased onto `master` @ `b32ae29`
   - `startedAt` matches `#19` (first warm-up logged, falling back to first working set). `sessionSeconds` is snapshotted at finish (`finishedAt - startedAt`) so later session-date edits never alter it.
 - **Allowance-adjusted finish overage (`totalOvertime`):**
   - `RestSession.finishSummary(at:)` (`Core/Sources/LiftLogCore/RestSession.swift`) and JS `sessionTotalOverage()` (`web/native/rest-rules.js`) capture `totalOvertime(at:)` (banked + running working-set overtime past `endsAt + allowanceSeconds`), matching the Watch display and restbar while storing `#15`'s active `{ setupSeconds, secondsPerRep }` (default `10`/`4`).
-  - `RestController.finishSummary(at:)` preserves `#24`'s `watch.finishSession()` call so Apple Health workout closure stays intact.
-- **Relaunch continuity, abandonment (>12h idle), and PWA-finish isolation (including Watch-set-before-pull):**
+  - `RestController.finishSummary(at:)` preserves `#24`'s `watch.finishSession()` call (Apple Health workout closure) and `#16`'s open-session Live Activity closure (`hasOpenSession = false`, `activityRelevanceScore = 0`).
+- **Relaunch continuity, abandonment (>12h idle / paused), and PWA-finish isolation (including Watch-set-before-pull):**
   - Added `RestSession.restore(startedAt:banked:at:)` and `RestSession.reset(keepingStartedAt:)` in `Core/Sources/LiftLogCore/RestSession.swift`, wired via `RestController` and `LiftLogPlugin` (`restoreSessionTimer`, `resetSession`), and exposed `startedAt` on `RestController.webState["timer"]`.
+  - Combined `#16`'s paused-rest >12h expiry in `RestSession.dropIfAbandoned(at:)` with `#21`'s `@discardableResult -> Bool` return value so abandoned running, paused, and idle sessions set `sessionAbandoned` cleanly (including during `RestController.setWorkout`).
+  - In `RestController.setWorkout`, preserves `#16`'s `reconcileWorkout` external-finish closure while deferring it while unconfirmed Watch `warmup`/`log` events remain pending so `resetSession(keepingStartedAt:)` can discard the prior session's start/overage and keep the new Watch start and running rest.
   - Discards expired saved session timers (>12h idle via `isSessionTimerAbandoned` / `sessionAbandonedAfter`, or dropped by Swift `dropIfAbandoned` via `sessionAbandoned`).
   - When a cloud `pull()` replaces the session (e.g. after a PWA finish), `resetNativeSessionForNewCloudSession()` clears prior-session start/overage. If pending Watch `warmup`/`log` events (or a running warm-up/working rest) already started the new workout after the new cloud session date, passes `keepStartedAt` to `resetSession` so the old start/overage/undo are discarded while the new workout's earliest start and its running rest are preserved.
 - **Nullable / PWA safety (per owner comment `2026-12-31T16:18:09Z`):**

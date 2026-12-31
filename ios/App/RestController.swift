@@ -106,9 +106,16 @@ final class RestController {
         watch.setWorkout(workout, applied: applied)
         let nextShown = watch.shownWorkout
         var reconciled = session
-        reconciled.reconcileWorkout(previous: previous, current: nextShown, at: .now)
+        let abandoned = reconciled.dropIfAbandoned(at: .now)
+        let hasPendingStart = watch.journal.pending.contains { $0.kind == .log || $0.kind == .warmup }
+        if !hasPendingStart {
+            reconciled.reconcileWorkout(previous: previous, current: nextShown, at: .now)
+        }
         if reconciled != session {
-            change { $0 = reconciled }
+            change {
+                if abandoned { self.droppedAbandonedSession = true }
+                $0 = reconciled
+            }
             return
         }
         if next != shownNext || currentExerciseName != shownExerciseName {

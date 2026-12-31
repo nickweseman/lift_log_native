@@ -768,6 +768,16 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     let droppedAfterBoundary = idle.dropIfAbandoned(at: at(12 * 3600 + 1))
     #expect(droppedAfterBoundary)
     #expect(idle == RestSession())
+
+    // Paused rest abandoned past 12h also reports true from dropIfAbandoned.
+    var paused = resting(60)
+    paused.togglePause(at: at(20))
+    let droppedPausedAtBoundary = paused.dropIfAbandoned(at: at(20 + 12 * 3600))
+    #expect(!droppedPausedAtBoundary)
+    #expect(paused.hasOpenSession)
+    let droppedPausedAfterBoundary = paused.dropIfAbandoned(at: at(21 + 12 * 3600))
+    #expect(droppedPausedAfterBoundary)
+    #expect(paused == RestSession())
 }
 
 @Test func finishSummaryCapturesRunningAllowanceAdjustedOvertimeAndSessionStart() {
@@ -868,6 +878,8 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     // Cloud pull detects the new session and calls reset(keepingStartedAt: 18:00Z).
     phone.rest.reset(keepingStartedAt: watchSetAt)
     #expect(phone.rest.sessionStartedAt == watchSetAt)
+    #expect(phone.rest.hasOpenSession)
+    #expect(phone.rest.activityRelevanceScore == RestSession.ActivityRelevance.activeSession)
     #expect(phone.rest.banked == 0)
     #expect(phone.rest.current?.key == "set:t1:0")
     #expect(phone.rest.current?.startedAt == watchSetAt)
@@ -880,11 +892,14 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(afterUndo.banked == 0)
     #expect(afterUndo.sessionStartedAt == watchSetAt)
 
-    // Finishing Workout 2 at 18:30Z after stopping the rest records 18:00Z start and 0s overage.
+    // Finishing Workout 2 at 18:30Z after stopping the rest records 18:00Z start and 0s overage,
+    // and closes the session for Live Activity relevance.
     phone.rest.stop(at: watchSetAt.addingTimeInterval(100))
     let summary = phone.rest.finishSummary(at: watchSetAt.addingTimeInterval(1800))
     #expect(summary.startedAt == watchSetAt)
     #expect(summary.overtime == 0)
+    #expect(!phone.rest.hasOpenSession)
+    #expect(phone.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
 
     // If the running rest started BEFORE keepingStartedAt (stale rest from Workout 1), it is dropped.
     var staleRest = RestSession()
