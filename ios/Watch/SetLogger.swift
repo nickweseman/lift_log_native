@@ -235,29 +235,18 @@ struct RestLine: View {
         let rest = phone.state.rest
         if let base = rest.current {
             let timer = effectiveTimer(base)
-            TimelineView(.periodic(from: min(timer.startedAt, timer.endsAt), by: 1)) { context in
-                let phase = timer.phase(at: context.date)
-                let restText = clockString(for: timer, phase: phase, at: context.date)
-                let overSeconds = rest.banked + (timer.kind == .working ? timer.overtime(at: context.date) : 0)
-                HStack(alignment: .center, spacing: 6) {
-                    HStack(spacing: 2) {
-                        Text(restText)
-                            .font(.system(size: 30, weight: .bold))
-                            .foregroundStyle(color(for: phase))
-                        if timer.pausedAt != nil {
-                            Image(systemName: "pause.fill")
-                                .font(.caption2)
-                                .foregroundStyle(.secondary)
-                        }
+            if let pausedAt = timer.pausedAt {
+                if let startedAt = rest.sessionStartedAt {
+                    TimelineView(.periodic(from: startedAt, by: 1)) { context in
+                        row(timer: timer, rest: rest, at: context.date)
                     }
-                    .accessibilityElement(children: .combine)
-                    .accessibilityLabel(accessibilityText(for: phase, restText: restText))
-                    sessionMetrics(overSeconds: overSeconds, sessionSeconds: rest.sessionElapsed(at: context.date) ?? 0)
+                } else {
+                    row(timer: timer, rest: rest, at: pausedAt)
                 }
-                .monospacedDigit()
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .frame(minHeight: 34)
+            } else {
+                TimelineView(.periodic(from: min(timer.startedAt, timer.endsAt), by: 1)) { context in
+                    row(timer: timer, rest: rest, at: context.date)
+                }
             }
         } else if let startedAt = rest.sessionStartedAt {
             TimelineView(.periodic(from: startedAt, by: 1)) { context in
@@ -266,7 +255,8 @@ struct RestLine: View {
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                     sessionMetrics(overSeconds: rest.totalOvertime(at: context.date),
-                                   sessionSeconds: rest.sessionElapsed(at: context.date) ?? 0)
+                                   sessionSeconds: rest.sessionElapsed(at: context.date) ?? 0,
+                                   paused: false)
                 }
                 .monospacedDigit()
                 .lineLimit(1)
@@ -281,18 +271,58 @@ struct RestLine: View {
         }
     }
 
+    private func row(timer: RestTimer, rest: RestSession, at now: Date) -> some View {
+        let paused = timer.pausedAt != nil
+        let phase = timer.phase(at: now)
+        let tone = color(for: phase)
+        let restText = clockString(for: timer, phase: phase, at: now)
+        let overSeconds = rest.banked + (timer.kind == .working ? timer.overtime(at: now) : 0)
+        let sessionSeconds = rest.sessionElapsed(at: now) ?? 0
+        return HStack(alignment: .center, spacing: 4) {
+            Text(restText)
+                .font(.system(size: 30, weight: .bold))
+                .foregroundStyle(paused ? tone.opacity(0.65) : tone)
+                .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.65)
+                .layoutPriority(1)
+                .accessibilityLabel(paused ? "Paused, \(accessibilityText(for: phase, restText: restText))"
+                                           : accessibilityText(for: phase, restText: restText))
+            sessionMetrics(overSeconds: overSeconds, sessionSeconds: sessionSeconds, paused: paused)
+            Spacer(minLength: 0)
+            Button { phone.togglePause() } label: {
+                Image(systemName: paused ? "play.fill" : "pause.fill")
+                    .font(.system(size: 13, weight: .bold))
+                    .foregroundStyle(paused ? Color.black : Color.white)
+                    .frame(width: 28, height: 28)
+                    .background(paused ? Color.orange : Color.gray.opacity(0.3), in: .circle)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(paused ? "Resume" : "Pause")
+            .accessibilityHint(paused ? "Resumes the rest timer" : "Pauses the rest timer")
+        }
+        .frame(minHeight: 34)
+    }
+
     @ViewBuilder
-    private func sessionMetrics(overSeconds: TimeInterval, sessionSeconds: TimeInterval) -> some View {
+    private func sessionMetrics(overSeconds: TimeInterval, sessionSeconds: TimeInterval, paused: Bool) -> some View {
         let overText = clockText(overSeconds)
         let sessionText = clockText(sessionSeconds)
-        VStack(alignment: .leading, spacing: 0) {
+        VStack(alignment: .leading, spacing: paused ? -1 : 0) {
+            if paused {
+                Text("Paused")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.orange)
+            }
             Text("over \(overText)")
                 .accessibilityLabel("Total overage \(overText)")
             Text("session \(sessionText)")
                 .accessibilityLabel("Session elapsed \(sessionText)")
         }
-        .font(.caption2)
+        .font(paused ? Font.system(size: 10) : Font.caption2)
         .foregroundStyle(.secondary)
-        .layoutPriority(1)
+        .monospacedDigit()
+        .lineLimit(1)
+        .minimumScaleFactor(0.6)
     }
 }

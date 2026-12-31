@@ -96,6 +96,7 @@ function publishWorkout() {
 
 // Returns the row used, or null when there was nothing to change.
 function applyWatchEvent(event, applied) {
+  if (event.kind === 'togglePause') return null;
   const e = ex(event.exercise);
   if (!e) {
     if (event.kind === 'log') toast('A set from the Watch was not saved: its exercise was deleted');

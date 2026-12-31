@@ -84,6 +84,15 @@ final class PhoneLink: NSObject, ObservableObject {
         post(WatchEvent(at: .now, kind: .pick, exercise: exercise.id), haptic: .click)
     }
 
+    func togglePause() {
+        guard let timer = state.rest.current else { return }
+        post(
+            WatchEvent(at: .now, kind: .togglePause, exercise: state.workout.current ?? "",
+                       restKey: timer.key, paused: timer.pausedAt == nil),
+            haptic: .click
+        )
+    }
+
     private func post(_ event: WatchEvent, haptic: WKHapticType) {
         if state.haptics { WKInterfaceDevice.current().play(haptic) }
         outbox.append(event)

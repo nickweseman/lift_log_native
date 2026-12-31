@@ -146,6 +146,8 @@ public struct Workout: Codable, Hashable, Sendable {
         case .pick:
             current = event.exercise
             return .picked
+        case .togglePause:
+            return nil
         case .warmup:
             let idx = event.set ?? exercises[e].nextWarmupIndex
             guard let index = idx, exercises[e].warmups.indices.contains(index),
@@ -235,6 +237,13 @@ public struct PhoneState: Codable, Hashable, Sendable {
     public mutating func apply(_ event: WatchEvent) {
         guard !handled.contains(event.id) else { return }
         handled.insert(event.id, at: 0)
+        if event.kind == .togglePause {
+            guard let running = rest.current else { return }
+            if let targetKey = event.restKey, running.key != targetKey { return }
+            if let wantPaused = event.paused, (running.pausedAt != nil) == wantPaused { return }
+            rest.togglePause(at: event.at)
+            return
+        }
         switch workout.apply(event) {
         case let .logged(key, label, seconds, loggedReps, loggedRepsL):
             // Counted from the tap, not from delivery. A late one never replaces a newer rest.

@@ -286,3 +286,149 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(lateArrival.rest.current?.key == "set:a:0")
     #expect(lateArrival.rest.sessionStartedAt == at(10))
 }
+
+@Test func watchTogglePauseFreezesRestingAllowanceOvertimeAndResumesWithoutJump() {
+    var s = sample()
+    // 150s rest + 38s allowance (10 + 4*7 reps) -> endsAt = at(150), overtimeStartsAt = at(188)
+    s.apply(log("a", set: 0, reps: 7, at: t0))
+    #expect(s.rest.current?.key == "set:a:0")
+    #expect(s.rest.current?.pausedAt == nil)
+    #expect(s.rest.current?.allowanceSeconds == 38)
+
+    // 1. Pause on Watch during resting countdown at t+100 (50s left)
+    s.apply(WatchEvent(at: at(100), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: true))
+    #expect(s.rest.current?.pausedAt == at(100))
+    #expect(s.rest.current?.phase(at: at(500)) == .resting)
+    #expect(s.rest.current?.remaining(at: at(500)) == 50)
+    #expect(s.rest.current?.overtime(at: at(500)) == 0)
+    #expect(s.rest.totalOvertime(at: at(500)) == 0)
+    #expect(s.rest.sessionElapsed(at: at(500)) == 500)
+
+    // Resume on Watch at t+500: continues from 50s remaining without jump (endsAt = at(550), overtimeStartsAt = at(588))
+    s.apply(WatchEvent(at: at(500), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: false))
+    #expect(s.rest.current?.pausedAt == nil)
+    #expect(s.rest.current?.endsAt == at(550))
+    #expect(s.rest.current?.remaining(at: at(500)) == 50)
+    #expect(s.rest.current?.remaining(at: at(520)) == 30)
+
+    // 2. Enter allowance at t+550; pause at t+565 (15s elapsed, 23s allowance remaining)
+    s.apply(WatchEvent(at: at(565), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: true))
+    #expect(s.rest.current?.pausedAt == at(565))
+    #expect(s.rest.current?.phase(at: at(800)) == .allowance)
+    #expect(s.rest.current?.allowanceRemaining(at: at(800)) == 23)
+    #expect(s.rest.current?.overtime(at: at(800)) == 0)
+    #expect(s.rest.totalOvertime(at: at(800)) == 0)
+
+    // Resume at t+800: continues from 23s allowance remaining (endsAt = at(785), overtimeStartsAt = at(823))
+    s.apply(WatchEvent(at: at(800), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: false))
+    #expect(s.rest.current?.pausedAt == nil)
+    #expect(s.rest.current?.phase(at: at(800)) == .allowance)
+    #expect(s.rest.current?.allowanceRemaining(at: at(800)) == 23)
+    #expect(s.rest.current?.allowanceRemaining(at: at(810)) == 13)
+
+    // 3. Cross into overtime at t+823; pause at t+838 (+15s overtime)
+    s.apply(WatchEvent(at: at(838), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: true))
+    #expect(s.rest.current?.pausedAt == at(838))
+    #expect(s.rest.current?.phase(at: at(1200)) == .overtime)
+    #expect(s.rest.current?.overtime(at: at(1200)) == 15)
+    #expect(s.rest.totalOvertime(at: at(1200)) == 15)
+
+    // Resume at t+1200: continues from +15s overtime without jump
+    s.apply(WatchEvent(at: at(1200), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: false))
+    #expect(s.rest.current?.pausedAt == nil)
+    #expect(s.rest.current?.overtime(at: at(1200)) == 15)
+    #expect(s.rest.current?.overtime(at: at(1210)) == 25)
+    #expect(s.rest.totalOvertime(at: at(1210)) == 25)
+}
+
+@Test func watchTogglePauseIsIdempotentIgnoresStaleRestAndSkipsPendingJournal() {
+    var s = sample()
+    // No rest running: safe no-op
+    s.apply(WatchEvent(at: t0, kind: .togglePause, restKey: "set:a:0", paused: true))
+    #expect(s.rest.current == nil)
+
+    // Start rest on set:a:0
+    s.apply(log("a", set: 0, at: t0))
+    let pauseEvent = WatchEvent(at: at(30), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: true)
+    s.apply(pauseEvent)
+    s.apply(pauseEvent) // duplicate delivery counts once
+    #expect(s.rest.current?.pausedAt == at(30))
+
+    // Simultaneous pause from another surface (already paused) does not accidentally resume
+    s.apply(WatchEvent(at: at(32), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: true))
+    #expect(s.rest.current?.pausedAt == at(30))
+
+    // Resume from phone, then Watch simultaneous resume does not accidentally pause
+    s.rest.togglePause(at: at(60))
+    #expect(s.rest.current?.pausedAt == nil)
+    s.apply(WatchEvent(at: at(62), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: false))
+    #expect(s.rest.current?.pausedAt == nil)
+
+    // Advance to set:a:1; a delayed togglePause for set:a:0 must not pause the new rest
+    s.apply(log("a", set: 1, at: at(100)))
+    #expect(s.rest.current?.key == "set:a:1")
+    s.apply(WatchEvent(at: at(95), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: true))
+    #expect(s.rest.current?.pausedAt == nil)
+
+    // Warm-up and timer-test rests can also be paused from Watch even without an exercise match
+    var testRest = sample()
+    testRest.rest.start(key: "test", label: "Timer test", kind: .test, seconds: 60, at: t0)
+    testRest.apply(WatchEvent(at: at(15), kind: .togglePause, restKey: "test", paused: true))
+    #expect(testRest.rest.current?.pausedAt == at(15))
+    #expect(testRest.rest.current?.remaining(at: at(200)) == 45)
+
+    // WatchJournal deduplicates togglePause in handled without queuing it into pending workout writes
+    var journal = WatchJournal()
+    let firstAccept = journal.accept(pauseEvent)
+    let secondAccept = journal.accept(pauseEvent)
+    #expect(firstAccept)
+    #expect(!secondAccept)
+    #expect(journal.handled.contains(pauseEvent.id))
+    #expect(journal.pending.isEmpty)
+}
+
+@Test func watchPauseSyncsBidirectionallyAndLoggingWhilePausedStartsNextRestUnpaused() {
+    // 1. Phone pauses, Watch resumes via WatchEvent (no time jump)
+    var s = sample()
+    s.apply(log("a", set: 0, reps: 7, at: t0)) // 150s rest + 38s allowance -> endsAt = at(150), overtimeStartsAt = at(188)
+    s.rest.togglePause(at: at(50)) // phone pauses with 100s left
+    s.apply(WatchEvent(at: at(110), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: false))
+    #expect(s.rest.current?.pausedAt == nil)
+    #expect(s.rest.current?.remaining(at: at(110)) == 100)
+
+    // 2. Watch pauses during countdown; logging set 1 much later banks 0 and starts next rest unpaused
+    s.apply(WatchEvent(at: at(130), kind: .togglePause, exercise: "a", restKey: "set:a:0", paused: true))
+    #expect(s.rest.current?.remaining(at: at(600)) == 80)
+    s.apply(log("a", set: 1, reps: 7, at: at(600))) // 150s rest + 38s allowance -> endsAt = at(750), overtimeStartsAt = at(788)
+    #expect(s.rest.banked == 0)
+    #expect(s.rest.current?.key == "set:a:1")
+    #expect(s.rest.current?.pausedAt == nil)
+    #expect(s.rest.current?.remaining(at: at(600)) == 150)
+
+    // 3. Watch pauses during overtime (+25s past target+allowance); waiting 500s does not grow overage;
+    //    logging next set banks only 25s and starts next rest unpaused (4R + 3L = 7 reps -> 38s allowance)
+    s.apply(WatchEvent(at: at(813), kind: .togglePause, exercise: "a", restKey: "set:a:1", paused: true))
+    #expect(s.rest.current?.phase(at: at(1313)) == .overtime)
+    #expect(s.rest.totalOvertime(at: at(1313)) == 25)
+    s.apply(log("b", set: 0, reps: 4, repsL: 3, at: at(1313))) // 120s rest + 38s allowance -> endsAt = at(1433), overtimeStartsAt = at(1471)
+    #expect(s.rest.banked == 25)
+    #expect(s.rest.current?.key == "set:b:0")
+    #expect(s.rest.current?.pausedAt == nil)
+    #expect(s.rest.current?.remaining(at: at(1313)) == 120)
+    #expect(s.rest.totalOvertime(at: at(1313)) == 25)
+
+    // 4. Watch pauses in overtime (+10s) then logs final working set on a (7 reps -> 38s allowance): banks only 10s and stops timer
+    s.apply(WatchEvent(at: at(1481), kind: .togglePause, exercise: "b", restKey: "set:b:0", paused: true))
+    #expect(s.rest.totalOvertime(at: at(1900)) == 35) // 25 banked + 10 frozen
+    let finalLog = log("a", set: 2, reps: 7, at: at(1900))
+    s.apply(finalLog)
+    #expect(s.rest.current == nil)
+    #expect(s.rest.banked == 35)
+    #expect(s.rest.totalOvertime(at: at(2500)) == 35)
+
+    // 5. Undoing that final set restores the prior paused rest and prior banked total
+    s.apply(WatchEvent(at: at(1905), kind: .undo, exercise: "a", set: 2, undoes: finalLog.id))
+    #expect(s.rest.current?.key == "set:b:0")
+    #expect(s.rest.current?.pausedAt == at(1481))
+    #expect(s.rest.banked == 25)
+}

@@ -61,6 +61,69 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(s.totalOvertime(at: at(905)) == 15)
 }
 
+@Test func pauseHandlesMinorClockSkewAndStartingNextRestUnpausesCleanly() {
+    // Minor clock skew (Watch slightly behind phone): pause clamps to startedAt, resume never shrinks endsAt.
+    var skewed = resting(120)
+    skewed.togglePause(at: at(-2))
+    #expect(skewed.current!.pausedAt == t0)
+    #expect(skewed.current!.remaining(at: at(50)) == 120)
+    skewed.togglePause(at: at(-1))
+    #expect(skewed.current!.pausedAt == nil)
+    #expect(skewed.current!.endsAt == at(120))
+
+    // Starting next rest while paused during countdown banks zero overtime and starts unpaused.
+    var countdown = resting(120)
+    countdown.togglePause(at: at(100)) // 20s remaining
+    countdown.start(key: "set:a:1", label: "Row", kind: .working, seconds: 150, at: at(500))
+    #expect(countdown.banked == 0)
+    #expect(countdown.current!.pausedAt == nil)
+    #expect(countdown.current!.remaining(at: at(500)) == 150)
+
+    // Starting next rest while paused during overtime banks only the frozen overtime, not paused duration.
+    var over = resting(120)
+    over.togglePause(at: at(145)) // +25s overtime frozen
+    #expect(over.totalOvertime(at: at(900)) == 25)
+    over.start(key: "set:a:1", label: "Row", kind: .working, seconds: 150, at: at(900))
+    #expect(over.banked == 25)
+    #expect(over.current!.pausedAt == nil)
+    #expect(over.current!.remaining(at: at(900)) == 150)
+    #expect(over.totalOvertime(at: at(900)) == 25)
+}
+
+@Test func pauseFreezesAllowanceWindowAndResumesWithoutJump() {
+    var s = RestSession()
+    // 120s rest + 42s allowance -> endsAt = at(120), overtimeStartsAt = at(162)
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 120, allowanceSeconds: 42, allowanceReps: 8, at: t0)
+
+    // Enter allowance at t+135 (15s elapsed, 27s remaining) and pause
+    s.togglePause(at: at(135))
+    #expect(s.current!.phase(at: at(500)) == .allowance)
+    #expect(s.current!.allowanceRemaining(at: at(500)) == 27)
+    #expect(s.current!.overtime(at: at(500)) == 0)
+    #expect(s.totalOvertime(at: at(500)) == 0)
+    // Session elapsed continues counting while rest is paused (#19)
+    #expect(s.sessionElapsed(at: at(500)) == 500)
+
+    // Resume at t+500: continues from 27s allowance remaining without jump
+    s.togglePause(at: at(500))
+    #expect(s.current!.pausedAt == nil)
+    #expect(s.current!.phase(at: at(500)) == .allowance)
+    #expect(s.current!.allowanceRemaining(at: at(500)) == 27)
+    #expect(s.current!.allowanceRemaining(at: at(510)) == 17)
+    #expect(s.current!.phase(at: at(527)) == .overtime)
+    #expect(s.current!.overtime(at: at(537)) == 10)
+    #expect(s.totalOvertime(at: at(537)) == 10)
+
+    // Starting next rest while paused in allowance banks 0 overtime and starts unpaused
+    var pausedInAllowance = RestSession()
+    pausedInAllowance.start(key: "set:a:0", label: "Row", kind: .working, seconds: 120, allowanceSeconds: 42, allowanceReps: 8, at: t0)
+    pausedInAllowance.togglePause(at: at(140))
+    pausedInAllowance.start(key: "set:a:1", label: "Row", kind: .working, seconds: 120, allowanceSeconds: 42, allowanceReps: 8, previousAllowance: 42, at: at(600))
+    #expect(pausedInAllowance.banked == 0)
+    #expect(pausedInAllowance.current!.pausedAt == nil)
+    #expect(pausedInAllowance.current!.remaining(at: at(600)) == 120)
+}
+
 @Test func extendAddsTimeOrErasesOvertime() {
     var s = resting()
     s.extend(at: at(10))

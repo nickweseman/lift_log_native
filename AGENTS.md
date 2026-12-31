@@ -20,43 +20,33 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 - Issue #19 shipped to `master` in commit `5cd8c7d` (2026-12-31): Watch workout screen (`RestLine`) shows total session
   elapsed time (`session <m:ss>`, anchored to first warm-up or fallback first working set) alongside `over <m:ss>`,
   including between exercises (`No rest`), persisted in `RestSession.sessionStartedAt` (on-wrist verification pending).
-- Issue #15 (branch `mc/issue-15`): **Set-time allowance (grace window) & 3-state timer**
-  - **Formula, previous-set proxy & settings:** `SetAllowance` (`Core/Sources/LiftLogCore/RestSession.swift`) computes
-    `allowance = setupSeconds + perRepSeconds × reps` (defaults `10s + 4s/rep`, unilateral `repsL` sums both sides).
-    Stored local-only on the phone (`Settings.allowanceSetup` / `Settings.allowancePerRep` in `UserDefaults`, never
-    synced to cloud), synced to Watch via `PhoneState.allowance`, and adjustable in Settings → `Rest timer` →
-    `Set-time allowance`.
-  - **Previous-set proxy, warm-ups, live rep edits & recorded overtime:** Starting a rest (working set **or** warm-up
-    set, on phone or Watch) defaults the displayed allowance to the **previous set's reps** (the set or warm-up step
-    just completed, e.g. warm-up 10/5/3 reps → `50s`/`30s`/`22s`). Adjusting Settings recomputes using the active rep
-    basis (`RestTimer.allowanceReps`) without jumping to unedited next-row prefills. Explicitly editing the upcoming
-    set's reps before the checkmark (`change` on phone web UI, `AdjustRepsIntent` on Live Activity / Smart Stack, or
-    `−`/`+`/Crown on Watch `SetLogger`) switches the displayed allowance to the edited count. Banking overtime when
-    logging a working set (or final set) uses the formula with the **actually logged reps** at the checkmark
-    (`previousAllowance`), excluding the allowance (`target + allowance` records `0` overtime; `target + allowance + 20s`
-    records `20s`). Warm-up overtime still never adds to session overtime; timer tests keep `allowanceSeconds = 0`.
-  - **Three distinct timer states, exact `m:ss`, and suspended-app platform limits:**
-    1. **Resting** (green countdown to target `endsAt`, target-reached buzz/notification unchanged).
-    2. **Allowance** (amber countdown of remaining allowance `overtimeStartsAt - now` in exact `m:ss`, `Set time` /
-       `Warm-up · Set time` / `set` label, `0` overtime accruing; `+30s` exits allowance to a fresh `0:30` resting
-       countdown followed by the full allowance; `-30s` is a no-op).
-    3. **Overtime** (red `+m:ss` counting up from `endsAt + allowanceSeconds`; `+30s` erases accrued overtime and resets
-       to `0:30` resting + allowance).
-    Coordinated with #13 and #19: Watch Smart Stack (`RestFace.watchTime`) and Watch complication
-    (`ComplicationEntry.time`) use `Text(timerInterval:pauseTime:countsDown:showsHours:)` via
-    `RestTimer.watchTimerInterval(for:)` (expected to avoid watchOS relative-prose fallbacks like `"<1 min..."` /
-    `"1 minute"`, subject to on-wrist confirmation on Watch SE 3), and Watch `SetLogger.RestLine` displays the 3-state
-    rest clock alongside `over <m:ss>` and `session <m:ss>`. Because iOS ActivityKit allows only one `staleDate` per
-    update and does not run app code past its ~25–30s `beginBackgroundTask` grant while suspended, full card background
-    recoloring at the second boundary (`overtimeStartsAt`, amber → red) waits for the next app wake; to prevent time
-    from stopping at `0:00` or counting up in amber without `+` while suspended, Smart Stack resting/allowance layouts
-    render the subsequent phase `timerInterval` inline (amber allowance and red `+m:ss` overtime) and iPhone Lock Screen
-    `.allowance` pairs the bounded amber countdown with a red `Overtime +m:ss` count-up. Watch SE 3 Always-On mode also
-    throttles per-second redraws (LTPO OLED, not 1Hz LTPO3). Watch app (`SetLogger.RestLine` via `TimelineView`) and
-    Watch complication (`LiftLogComplication` timeline entries at both `endsAt` and `overtimeStartsAt`) switch all three
-    states live.
-- Tests: 55 Node (`npm test`: 32 web, 3 simulator script, 13 IPA inspection, 7 artifact resolution), 51 shared rules
-  (`Core`), 12 intent tests and 6 UI tests (4 main + 2 reinstall-over) in the iPhone simulator, one paired-simulator
+- Issue #15 shipped to `master` in commit `9118f2f` (2026-12-31): Set-time allowance (`setupSeconds + perRepSeconds × reps`,
+  defaults `10s + 4s/rep`, local-only in `Settings`, previous-set proxy + live rep edits + actual logged reps at
+  checkmark) and 3-state timer display (resting green → allowance amber → overtime red) across phone, Live Activity,
+  Watch Smart Stack, Watch complication, and Watch `SetLogger` (on-wrist verification pending).
+- Issue #22 (branch `mc/issue-22`): **Watch set-logger pause/play button**
+  - **Watch set-logger UI (`ios/Watch/SetLogger.swift`):** Added a 28×28 circular pause/play button (`pause.fill` /
+    `play.fill`) inside `RestLine` whenever a rest timer is running across all three #15 phases (resting green,
+    allowance amber, overtime red), warm-ups, and timer tests. Keeps the `30pt` bold current timer dominant
+    (`layoutPriority(1)`) alongside `over <m:ss>` and `session <m:ss>` (and preserves the `"No rest"` state between
+    exercises without a button). While paused, the primary timer dims (`0.65` opacity) and freezes on its current phase
+    (resting, allowance, or overtime), `over <m:ss>` freezes while `session <m:ss>` continues ticking (#19), orange
+    `Paused` sits above `over` / `session`, and the button turns orange with `play.fill`.
+  - **Single pause engine & bidirectional Watch/phone sync:** Reuses `RestSession.togglePause(at:)` / `RestTimer.pausedAt`
+    via `WatchEvent.Kind.togglePause` carrying optional `restKey` and `paused` intent (`Core/Sources/LiftLogCore/WatchMessages.swift`,
+    `Workout.swift`, `ios/Watch/PhoneLink.swift`). `WatchJournal` deduplicates `.togglePause` in `handled` without
+    queuing it into `pending` (so Watch pause/resume never wakes `WKWebView` or stalls workout sync), and
+    `WatchLink.handle` awaits `activity.settled()` before replying so Dynamic Island / Lock Screen / Smart Stack
+    reflect the state promptly even when the phone is locked. Minor Watch/phone clock skew is clamped in
+    `RestSession.togglePause(at:)`.
+  - **Logging while paused:** Uses existing `RestSession.start` / `stopForFinalSet` semantics — banks only frozen
+    overtime accrued before `pausedAt` (using actual logged reps' allowance; 0s if paused during resting or allowance;
+    ignores all paused duration) and starts the next set's rest unpaused (`pausedAt == nil`), or stops on the final
+    working set. Undoing that set restores the prior paused rest.
+  - Platform/verification note: 40mm Watch visual fit and bidirectional Watch/Dynamic Island tap sync on Watch SE 3 +
+    iPhone 16 Plus remain UNVERIFIED until Nick installs the merged `LiftLog.ipa`.
+- Tests: 56 Node (`npm test`: 33 web, 3 simulator script, 13 IPA inspection, 7 artifact resolution), 59 shared rules
+  (`Core`), 13 intent tests and 6 UI tests (4 main + 2 reinstall-over) in the iPhone simulator, one paired-simulator
   phone+Watch script.
 - Linux IPA static inspection: `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` and
   `scripts/ipa-parsers.mjs` on `ubuntu-latest` against built unsigned IPAs (see `docs/ipa-inspection.md`). Real-device
@@ -64,7 +54,7 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 | Criterion | Result | Evidence |
 | --- | --- | --- |
-| A1 unsigned IPA from CI | PASS for earlier builds | latest `mc/issue-15` CI pending |
+| A1 unsigned IPA from CI | PASS for earlier builds | latest `mc/issue-22` CI pending |
 | A2 to A8 | UNVERIFIED | device checklist |
 | A9 signing and renewal in README | PARTLY | from WatchBridge's source and docs; observed behavior after installing |
 | B1, B2 set saved, rest at the exercise's target | web tests PASS (real sync handler, invented data) | on the phone: UNVERIFIED |
@@ -80,14 +70,17 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 ## Where work picks up next
 
-1. **Wait for `mc/issue-15` CI:** `Tests` (`tests.yml`, 55 Node + 51 `Core` Swift tests), `IPA Build` (`ipa-build.yml`,
-   building + inspecting + uploading `LiftLog-ipa` and `LiftLog-phone-only`), and `IPA Inspection` (`ipa-inspect.yml`
-   via `workflow_run`).
-2. **Checker review & merge to `master`:** Once CI is green and Checker approves, merge lands on `master` and produces
-   the `master` `LiftLog.ipa` artifact; Nick reinstalls via WatchBridge and performs the on-wrist / in-gym pixel check
-   for resting (green) → allowance (amber) → overtime (red), Smart Stack exact `m:ss`, and Watch `over` + `session`.
+1. **Wait for `mc/issue-22` CI:** `Tests` (`tests.yml`, 56 Node + 59 `Core` Swift tests), `IPA Build` (`ipa-build.yml`,
+   building + uploading `LiftLog-ipa` and `LiftLog-phone-only`), and `IPA Inspection` (`ipa-inspect.yml` via
+   `workflow_run`).
+2. **Real-device on-wrist verification (after merge to `master`):** Nick downloads the `LiftLog-ipa` built from the
+   merged `master` commit, reinstalls via WatchBridge, and checks the Watch set-logger pause/play button across resting
+   (green), allowance (amber), and overtime (red), confirming `over` freezes while `session` keeps ticking, resume has
+   no jump, bidirectional sync with iPhone Dynamic Island / Lock Screen works, and logging a set while paused starts
+   the next rest unpaused.
 3. **Optional simulator run:** Trigger Actions → `iOS Simulator Tests` (`ios.yml`, `workflow_dispatch`) when Mac runner
-   capacity is free to capture updated Watch and Smart Stack screenshots.
+   capacity is free to run `IntentTests` (including `testWatchPauseSyncsWithPhoneLiveActivityAndResumesFromEitherSurface`)
+   and capture updated Watch screenshots.
 4. **Signing/renewal decision:** Weekly reinstall by hand (WatchBridge), phone-only with SideStore, or $99/year
    (table in `docs/sidestore.md`).
 
