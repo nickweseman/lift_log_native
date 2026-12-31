@@ -29,10 +29,7 @@ struct SetLogger: View {
             : nil
         VStack(spacing: 3) {
             Button(action: pick) {
-                HStack(spacing: 4) {
-                    Text(exercise.name).font(.headline).lineLimit(1).minimumScaleFactor(0.7)
-                    Image(systemName: "chevron.down").font(.caption2).foregroundStyle(.secondary)
-                }
+                ExerciseHeader(name: exercise.name)
             }
             .buttonStyle(.plain)
             .accessibilityHint("Choose another exercise")

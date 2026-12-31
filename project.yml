@@ -117,7 +117,7 @@ targets:
   LiftLogTests:
     type: bundle.unit-test
     platform: iOS
-    sources: [ios/Tests]
+    sources: [ios/Tests, ios/Watch/ExerciseHeader.swift]
     dependencies:
       - target: LiftLog
       - package: LiftLogCore
