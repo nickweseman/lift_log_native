@@ -42,7 +42,7 @@ SideStore also takes one of the three app slots on the phone.
 
 | # | Do this | Expect | Criterion |
 | --- | --- | --- | --- |
-| 1 | Open Lift Log on the phone and on the Watch | Both open | A2 |
+| 1 | Open the **native** Lift Log app on the phone (look for the red-ringed stopwatch badge in the bottom-right of its icon — not an existing plain-checkmark Lift Log PWA bookmark) and open Lift Log on the Watch | Both open; phone Settings shows **Server** at top and **Rest timer** at bottom | A2 |
 | 2 | Phone: Settings → enter the Lift Log address, **Save address**; enter the sync code, **Save code** | "Synced", and the usual workouts on Today | |
 | 3 | Look at the Watch | A list of exercises | |
 | 4 | Phone: Settings → Rest timer → **10s**, then go straight to the Home Screen and open another app | Countdown in the Dynamic Island | A3 |

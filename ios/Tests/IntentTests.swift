@@ -1,3 +1,4 @@
+import ActivityKit
 import LiftLogCore
 import SwiftUI
 import XCTest
@@ -72,6 +73,54 @@ final class IntentTests: XCTestCase {
             _ = try await LogNextSetIntent().perform()
             XCTFail("Logged a set with no exercise")
         } catch {}
+    }
+
+    func testLiveActivityStartsForSetCheckAnd10sTimerTest() async throws {
+        rest.change { $0.start(key: "test", label: "Timer test", kind: .test, seconds: 10, at: .now) }
+        await RestCommands.settle()
+        XCTAssertEqual(rest.webState["activityError"] as? String, "")
+        let testTimer = try XCTUnwrap(rest.session.current)
+        XCTAssertEqual(testTimer.label, "Timer test")
+        XCTAssertEqual(testTimer.kind, .test)
+        XCTAssertEqual(testTimer.remaining(at: .now), 10, accuracy: 3)
+        if ActivityAuthorizationInfo().areActivitiesEnabled {
+            let live = Activity<RestActivityAttributes>.activities.first { $0.activityState == .active || $0.activityState == .stale }
+            XCTAssertNotNil(live, "Expected active Live Activity for 10s timer test")
+            XCTAssertEqual(live?.content.state.timer.label, "Timer test")
+        }
+
+        rest.change { $0.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 150, at: .now) }
+        await RestCommands.settle()
+        XCTAssertEqual(rest.webState["activityError"] as? String, "")
+        let workTimer = try XCTUnwrap(rest.session.current)
+        XCTAssertEqual(workTimer.label, "Test row")
+        XCTAssertEqual(workTimer.kind, .working)
+        XCTAssertEqual(workTimer.remaining(at: .now), 150, accuracy: 3)
+        if ActivityAuthorizationInfo().areActivitiesEnabled {
+            let live = Activity<RestActivityAttributes>.activities.first { $0.activityState == .active || $0.activityState == .stale }
+            XCTAssertNotNil(live, "Expected active Live Activity for working set")
+            XCTAssertEqual(live?.content.state.timer.label, "Test row")
+        }
+    }
+
+    func testWatchPayloadEncodesWorkoutAndTimerState() throws {
+        var session = RestSession()
+        let start = Date.now
+        session.start(key: "set:t1:0", label: "Test row", kind: .working, seconds: 150, at: start)
+        let workout = Workout(category: "Back", current: "t1", exercises: [
+            .init(id: "t1", name: "Test row", groups: ["Back"], restSeconds: 150, sets: [
+                .init(weight: "135 lb", reps: 8, logged: true),
+                .init(weight: "135 lb", reps: 8, logged: false),
+            ]),
+        ])
+        let payload = PhoneState(workout: workout, rest: session, handled: [], haptics: true)
+        let encoded = try XCTUnwrap(WatchMessage.encode(fitting: payload))
+        let decoded = try XCTUnwrap(WatchMessage.decode(PhoneState.self, from: encoded))
+        XCTAssertEqual(decoded.workout.currentExercise?.name, "Test row")
+        XCTAssertEqual(decoded.workout.currentExercise?.loggedCount, 1)
+        XCTAssertEqual(decoded.rest.current?.label, "Test row")
+        XCTAssertEqual(decoded.rest.current?.kind, .working)
+        XCTAssertEqual(try XCTUnwrap(decoded.rest.current).remaining(at: start), 150, accuracy: 0.5)
     }
 
     /// The Watch draws this layout itself, so here it is drawn at the Smart Stack's documented sizes.

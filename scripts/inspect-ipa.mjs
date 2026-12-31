@@ -291,10 +291,27 @@ export function inspectIpa(ipaPath, {
     checkEq('unsigned phone-only IPA has no provisioning profiles', provisioningProfiles, []);
   }
 
-  // 5. Required bundled web files, Shortcuts metadata, notification sound
-  for (const file of ['public/index.html', 'public/native/native-ui.js', 'public/native/watch-sync.js', 'public/js/store.js', 'capacitor.config.json']) {
+  // 5. Required bundled web files, native script wiring, Shortcuts metadata, notification sound
+  for (const file of [
+    'public/index.html',
+    'public/native/native-pre.js',
+    'public/native/rest-rules.js',
+    'public/native/native-ui.js',
+    'public/native/watch-sync.js',
+    'public/native/native.css',
+    'public/js/store.js',
+    'capacitor.config.json',
+  ]) {
     checkEq(`bundled ${file}`, zip.has(`${APP}/${file}`), true);
   }
+  const indexHtml = zip.read(`${APP}/public/index.html`)?.toString('utf8') ?? '';
+  checkEq(
+    'bundled index.html loads native scripts and rest bar',
+    ['native/native-pre.js', 'native/rest-rules.js', 'native/native-ui.js', 'native/watch-sync.js', 'id="restbar"'].every((s) =>
+      indexHtml.includes(s),
+    ),
+    true,
+  );
   checkEq('Shortcuts Metadata.appintents present', zip.has(`${APP}/Metadata.appintents`), true);
   checkEq('silent notification sound present', zip.has(`${APP}/silence.wav`), true);
   checkEq('service worker sw.js present', zip.has(`${APP}/public/sw.js`), false);

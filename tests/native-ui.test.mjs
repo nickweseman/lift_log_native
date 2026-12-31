@@ -137,7 +137,42 @@ test('every native addition finds its place in the upstream screens', async () =
   assert.ok(html.indexOf('class="warmups"') > 0 && html.indexOf('class="warmups"') < html.indexOf('Log working sets'));
   assert.ok(html.indexOf('Rest after each set') > html.indexOf('Exercise details'));
   app.run("go('settings')");
-  assert.match(app.html('view'), /Lift Log address[\s\S]*Automatic cloud sync[\s\S]*Rest timer[\s\S]*Build abc1234/);
+  assert.match(app.html('view'), /Server[\s\S]*Lift Log address[\s\S]*Save address[\s\S]*Automatic cloud sync[\s\S]*Rest timer[\s\S]*10s[\s\S]*60s[\s\S]*2 min[\s\S]*Lift Log Native · Build abc1234/);
+});
+
+test('Settings still renders Server and Rest timer even if native bridge is absent, and surfaces a warning', async () => {
+  const app = await loadApp({ boot: {}, withPlugin: false });
+  app.run("go('settings')");
+  const html = app.html('view');
+  assert.match(html, /Lift Log address[\s\S]*Save address[\s\S]*Rest timer[\s\S]*10s/);
+  assert.match(html, /Native bridge unavailable/);
+  assert.equal(app.run('cloudStatus').startsWith('Offline'), true);
+});
+
+test('Rest timer 10s test and working-set timer flip in-app rest bar to red overtime at zero', async () => {
+  const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
+  app.run("go('settings'); testRest(10)");
+  await settle();
+  assert.deepEqual({ ...app.calls('startRest')[0] }, { key: 'test', label: 'Timer test', kind: 'test', seconds: 10 });
+  assert.match(app.html('restbar'), /class="restbox "/);
+  assert.match(app.html('restbar'), /Timer test/);
+  assert.match(app.html('restbar'), />0:10</);
+
+  app.run("setNow('2026-12-30T18:00:15.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /class="restbox over"/);
+  assert.match(app.html('restbar'), /\+0:05/);
+
+  // Working set check starts at exercise target (150s = 2:30) and flips to red overtime with session overtime
+  app.run("setCat('Back'); openEx('t1'); toggle('t1', 0)");
+  await settle();
+  assert.match(app.html('restbar'), /class="restbox "/);
+  assert.match(app.html('restbar'), /Test row/);
+  assert.match(app.html('restbar'), />2:30</);
+
+  app.run("setNow('2026-12-30T18:03:05.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /class="restbox over"/);
+  assert.match(app.html('restbar'), /\+0:20/);
+  assert.match(app.html('restbar'), /Session overtime 0:20/);
 });
 
 test('timer text: countdown, overtime, pause, session total', async () => {

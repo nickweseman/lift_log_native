@@ -5,7 +5,7 @@ import UIKit
 @MainActor
 final class RestController {
     static let shared = RestController()
-    static let didChange = Notification.Name("RestControllerDidChange")
+    nonisolated static let didChange = Notification.Name("RestControllerDidChange")
 
     private(set) var session: RestSession
     private let activity = LiveActivityDriver()

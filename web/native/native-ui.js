@@ -34,20 +34,23 @@ async function nativeRun(method, options) {
 
 // ---- Rest bar ----
 
+let restWasOver = null;
+
 function drawRestBar() {
   const bar = $('restbar');
   if (!bar) return;
   document.body.classList[native.timer ? 'add' : 'remove']('resting');
   if (!native.timer) {
+    restWasOver = null;
     bar.innerHTML = '';
     return;
   }
   const t = native.timer,
     d = restDisplay(t, native.banked);
+  restWasOver = d.over;
   bar.innerHTML = `<div class="restbox ${d.over ? 'over' : ''}"><div class="restcopy"><span class="restlabel">${esc(t.label)}${t.kind === 'warmup' ? ' · warm-up' : ''}</span><strong class="resttime" id="restTime" role="timer">${d.text}</strong><span class="resttotal" id="restTotal">Session overtime ${d.total}</span></div><div class="restbtns"><button class="btn subtle small" onclick="nativeRun('togglePause')">${d.paused ? 'Resume' : 'Pause'}</button><button class="btn subtle small" onclick="nativeRun('extend')">+30s</button><button class="btn subtle small" onclick="nativeRun('stop')">Stop</button></div></div>`;
 }
 
-let restWasOver = null;
 function tickRestBar() {
   if (!native.timer || document.hidden) return;
   const d = restDisplay(native.timer, native.banked);
@@ -176,7 +179,10 @@ function nativeStatusHtml() {
       : w.reachable
         ? 'Watch app open and connected'
         : 'Watch app installed, not open';
-  return `<div class="tiny">Watch</div><b>${watch}</b><div class="tiny" id="watchReceipt">${native.lastWatchEvent ? `Last tap received ${esc(new Date(native.lastWatchEvent).toLocaleTimeString())}` : 'Nothing received from the Watch yet'}${waiting ? ` · ${waiting} waiting to be saved` : ''}</div>${native.activityError ? `<p class="tiny sizewarn">Live Activity: ${esc(native.activityError)}</p>` : ''}`;
+  const bridgeWarn = nativePlugin
+    ? ''
+    : '<p class="tiny sizewarn" id="bridgeMissing">Native bridge unavailable — rest timer and Keychain sync require the iOS app.</p>';
+  return `${bridgeWarn}<div class="tiny">Watch</div><b>${watch}</b><div class="tiny" id="watchReceipt">${native.lastWatchEvent ? `Last tap received ${esc(new Date(native.lastWatchEvent).toLocaleTimeString())}` : 'Nothing received from the Watch yet'}${waiting ? ` · ${waiting} waiting to be saved` : ''}</div>${native.activityError ? `<p class="tiny sizewarn">Live Activity: ${esc(native.activityError)}</p>` : ''}`;
 }
 
 const webSettings = settings;
@@ -190,7 +196,7 @@ settings = function () {
       [120, '2 min'],
     ]
       .map(([s, label]) => `<button class="btn subtle" onclick="testRest(${s})">${label}</button>`)
-      .join('')}</div><p class="tiny">Tests log nothing and do not count toward session overtime.</p><div class="line"></div><div id="nativeStatus">${nativeStatusHtml()}</div></div><p class="tiny buildmark">Build ${esc(nativeBoot.build || 'dev')}</p>`
+      .join('')}</div><p class="tiny">Tests log nothing and do not count toward session overtime.</p><div class="line"></div><div id="nativeStatus">${nativeStatusHtml()}</div></div><p class="tiny buildmark">Lift Log Native · Build ${esc(nativeBoot.build || 'dev')}</p>`
   );
 };
 

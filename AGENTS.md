@@ -6,18 +6,32 @@ For one user. The PWA is unchanged and stays the backup; both use the same worko
 
 Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates since Revision 4). `README.md` explains the layout and builds.
 
-## Status (as of 2026-12-29)
+## Status (as of 2026-12-30)
 
-- Everything in the spec is written: phone app, Live Activity, Watch logger with complication, and the phone-only
-  fallback (Revision 5). **Nothing has run on a real device.**
-- Tests: 42 Node (`npm test`: 22 web, 2 simulator script, 12 IPA inspection, 6 artifact resolution), 34 shared rules (`Core`), 6 intent tests and 3 UI tests in the iPhone simulator, one
-  scripted run of phone and Watch together in paired simulators.
+- Everything in the spec is written and on `master`: phone app, Live Activity, Watch logger with complication, and the
+  phone-only fallback (Revision 5).
+- First real-device install (2026-12-30 evening, `LiftLog.ipa` from run `52616980388`, commit `f381010`): root cause of
+  issue #9 ("no native features, Settings missing Server/Rest timer, set check starts no timer") was a **PWA vs Native
+  app identity collision** — both the Safari Home Screen PWA and the native app shipped with the exact same Home Screen
+  icon and display name (`Lift Log`), so tapping the existing Home Screen icon opened the synced PWA instead of the
+  newly installed native app. Unzipping `LiftLog.ipa` (`18185901134`) proved all bundled native scripts, Capacitor
+  config, and Swift bridge/plugin code were intact.
+- Issue #9 fixes (branch `mc/issue-9`):
+  - Distinct native iPhone + Watch app icon with a coral-red-bordered stopwatch badge in the bottom-right corner
+    (unchanged `CFBundleDisplayName` and bundle IDs so WatchBridge reinstalls cleanly over `f381010`).
+  - Settings build footer now reads `Lift Log Native · Build <sha>`, plus an explicit warning if the native bridge is
+    ever absent; fixed `restWasOver` state reset in `drawRestBar()` so consecutive timers always flip red at zero.
+  - Static IPA inspector (`scripts/inspect-ipa.mjs`) now also verifies `public/index.html` wires `native-pre.js`,
+    `rest-rules.js`, `native-ui.js`, `watch-sync.js`, and `#restbar`.
+  - Fixed `LiftLogUITests` set-logging scroll overlap and added a Settings + 10s-test + red-overtime UI test; added
+    Live Activity start and Watch payload round-trip tests in `IntentTests`; switched paired-simulator CI to the
+    pre-paired `iPhone 18 Pro Max` with sequential simulator boot to avoid CPU starvation.
+  - Silenced Swift concurrency warnings on `RestController.didChange` / `Settings.didChange`.
+- Tests: 45 Node (`npm test`: 24 web, 2 simulator script, 13 IPA inspection, 6 artifact resolution), 34 shared rules
+  (`Core`), 8 intent tests and 4 UI tests in the iPhone simulator, one paired-simulator phone+Watch script.
 - Linux IPA static inspection: `.github/workflows/ipa-inspect.yml` runs `scripts/inspect-ipa.mjs` and
-  `scripts/ipa-parsers.mjs` on `ubuntu-latest` (no macOS runner) against built unsigned IPAs, asserting bundle IDs,
-  embedded Watch app, entitlements/capabilities, Info.plist keys, minimum OS, and no dev endpoints (see
-  `docs/ipa-inspection.md`). Real-device criteria stay UNVERIFIED.
-- All of it is on branch `ci-split`, not merged to `master`. **The Swift written after commit 2292375 (Watch logger,
-  complication, intents, notification, Shortcuts) has never been compiled.** Only `Core` and the web part have run.
+  `scripts/ipa-parsers.mjs` on `ubuntu-latest` against built unsigned IPAs (see `docs/ipa-inspection.md`). Real-device
+  criteria remain UNVERIFIED until Nick retests with the new IPA and opens the timer-badged native app icon.
 
 | Criterion | Result | Evidence |
 | --- | --- | --- |

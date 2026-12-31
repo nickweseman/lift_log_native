@@ -17,15 +17,15 @@ else
   pair=$(run 60 xcrun simctl pair "$watch" "$phone") || fail "pairing"
   run 60 xcrun simctl pair_activate "$pair"
 fi
-# A first start on a CI Mac is slow: minutes, not seconds.
-run 400 xcrun simctl bootstatus "$phone" -b &
-run 400 xcrun simctl bootstatus "$watch" -b &
-wait
+# Boot one simulator at a time: booting phone and Watch together starves the CI runner and times out install.
+run 400 xcrun simctl bootstatus "$phone" -b || fail "phone boot"
+sleep 5
+run 400 xcrun simctl bootstatus "$watch" -b || fail "watch boot"
 status
 node server/mock-server.mjs --port 8791 > build/pair-server.log & server=$!
 trap 'kill $server' EXIT
-run 90 xcrun simctl install "$phone" "$1" || fail "phone install"
-run 90 xcrun simctl install "$watch" "$2" || fail "Watch install"
+run 180 xcrun simctl install "$phone" "$1" || fail "phone install"
+run 180 xcrun simctl install "$watch" "$2" || fail "Watch install"
 export SIMCTL_CHILD_LIFTLOG_TEST_SERVER=http://127.0.0.1:8791 SIMCTL_CHILD_LIFTLOG_TEST_CODE=test-only-sync-code-0001
 run 120 xcrun simctl launch "$phone" com.nickweseman.liftlog || fail "phone launch"
 sleep 8
