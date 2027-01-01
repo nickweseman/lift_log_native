@@ -32,8 +32,20 @@ private func sample(current: String? = "a") -> PhoneState {
     for _ in 0..<20 { quick.adjust(by: -1, in: s.workout) }
     #expect(quick.next(in: s.workout)?.reps == 1)
     var sided = QuickLog()
-    sided.adjust(by: -1, in: sample(current: "b").workout)
-    #expect(sided.next(in: sample(current: "b").workout)?.repsText == "7/8")
+    let bWorkout = sample(current: "b").workout
+    // Next step on sided exercise is Set 1 R (8 R); adjusting -1 changes R to 7 R (does not touch L).
+    sided.adjust(by: -1, in: bWorkout)
+    #expect(sided.next(in: bWorkout)?.side == .right)
+    #expect(sided.next(in: bWorkout)?.repsText == "7 R")
+    #expect(sided.next(in: bWorkout)?.title == "Set 1 R")
+    var bState = sample(current: "b")
+    bState.apply(try #require(sided.event(exercise: "b", set: 0, side: .right, in: bState.workout, at: t0)))
+    #expect(bState.workout.exercises[1].sets[0].isRDone)
+    #expect(!bState.workout.exercises[1].sets[0].isLDone)
+    #expect(sided.next(in: bState.workout)?.side == .left)
+    #expect(sided.next(in: bState.workout)?.repsText == "9 L")
+    // Repeated tap for R logs nothing now that L is next
+    #expect(sided.event(exercise: "b", set: 0, side: .right, in: bState.workout, at: t0) == nil)
 }
 
 @Test func anEditIsForgottenOnceItsSetIsLogged() throws {

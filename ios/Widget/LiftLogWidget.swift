@@ -55,12 +55,16 @@ struct RestLiveActivity: Widget {
                             .font(.caption2)
                             .foregroundStyle(rest.color)
                     }
-                    Text(rest.displayName)
+                    Text(rest.compactDisplayName)
                         .font(.caption2.weight(.semibold))
                         .lineLimit(1)
                         .truncationMode(.tail)
+                    if let progress = rest.setProgress, progress.total > 0 {
+                        SetProgressDots(progress: progress, tint: rest.color)
+                            .layoutPriority(1)
+                    }
                 }
-                .frame(maxWidth: 76, alignment: .leading)
+                .frame(maxWidth: 108, alignment: .leading)
             } compactTrailing: {
                 if rest.hasTimer {
                     rest.time

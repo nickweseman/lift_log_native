@@ -1,7 +1,8 @@
 import LiftLogCore
 import WatchKit
 
-/// Taps the wrist at zero and at each full overtime minute. watchOS suspends an app when the wrist drops, so
+/// Taps the wrist at green->yellow (target reached), yellow->red (allowance exhausted), and every 30s
+/// in red overtime until logged, paused, or stopped. watchOS suspends an app when the wrist drops, so
 /// a "physical therapy" extended session (WKBackgroundModes in project.yml) keeps this one running while a
 /// rest runs. watchOS allows starting it only with the app on screen, and ends it after an hour; the next
 /// logged set starts a new one. While an Apple Health workout runs (WorkoutRecorder), that keeps the app running
@@ -38,11 +39,18 @@ final class RestHaptics: NSObject {
     }
 
     private func schedule() {
-        guard let mark = rest.nextMark(after: .now), let end = rest.current?.endsAt else { return }
-        let timer = Timer(fire: mark, interval: 0, repeats: false) { [weak self] _ in
+        guard let mark = rest.nextHapticMark(after: .now) else { return }
+        let timer = Timer(fire: mark.at, interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 // Late means the app was asleep at the mark: skip it.
-                if Date.now.timeIntervalSince(mark) < 2 { WKInterfaceDevice.current().play(mark == end ? .notification : .retry) }
+                if Date.now.timeIntervalSince(mark.at) < 2 {
+                    let haptic: WKHapticType = switch mark.kind {
+                    case .targetReached: .notification
+                    case .overtimeStarted: .failure
+                    case .overtimeRepeat: .retry
+                    }
+                    WKInterfaceDevice.current().play(haptic)
+                }
                 self?.schedule()
             }
         }

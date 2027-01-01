@@ -19,19 +19,23 @@ struct RestActivityAttributes: ActivityAttributes {
         /// Current exercise (or workout category) name; updates independently of `timer` so changing
         /// exercises updates the displayed name without resetting a running rest timer.
         var exerciseName: String? = nil
+        /// Set-progress dots for the current exercise in the compact Dynamic Island leading slot.
+        var setProgress: SetProgress? = nil
 
         var isOvertime: Bool { phase == .overtime }
 
-        init(timer: RestTimer?, banked: TimeInterval, next: NextSet?, phase: RestPhase = .resting, exerciseName: String? = nil) {
+        init(timer: RestTimer?, banked: TimeInterval, next: NextSet?, phase: RestPhase = .resting,
+             exerciseName: String? = nil, setProgress: SetProgress? = nil) {
             self.timer = timer
             self.banked = banked
             self.next = next
             self.phase = phase
             self.exerciseName = exerciseName
+            self.setProgress = setProgress
         }
 
         private enum CodingKeys: String, CodingKey {
-            case timer, banked, next, phase, isOvertime, exerciseName
+            case timer, banked, next, phase, isOvertime, exerciseName, setProgress
         }
 
         init(from decoder: Decoder) throws {
@@ -46,6 +50,7 @@ struct RestActivityAttributes: ActivityAttributes {
                 phase = legacyOver ? .overtime : .resting
             }
             exerciseName = try c.decodeIfPresent(String.self, forKey: .exerciseName)
+            setProgress = try c.decodeIfPresent(SetProgress.self, forKey: .setProgress)
         }
 
         func encode(to encoder: Encoder) throws {
@@ -55,6 +60,7 @@ struct RestActivityAttributes: ActivityAttributes {
             try c.encodeIfPresent(next, forKey: .next)
             try c.encode(phase, forKey: .phase)
             try c.encodeIfPresent(exerciseName, forKey: .exerciseName)
+            try c.encodeIfPresent(setProgress, forKey: .setProgress)
         }
     }
 }
@@ -64,8 +70,8 @@ struct RestActivityAttributes: ActivityAttributes {
 enum RestCommands {
     static var togglePause: @MainActor () -> Void = {}
     static var extend: @MainActor () -> Void = {}
-    /// Exercise and set the button was showing, so a repeated tap logs nothing.
-    static var log: @MainActor (String, Int) -> Void = { _, _ in }
+    /// Exercise, set, and optional side the button was showing, so a repeated tap logs nothing.
+    static var log: @MainActor (String, Int, Side?) -> Void = { _, _, _ in }
     static var adjust: @MainActor (Int) -> Void = { _ in }
     /// Waits until the Live Activity shows the change; iOS may suspend the app right after.
     static var settle: @MainActor () async -> Void = {}
@@ -99,15 +105,17 @@ struct LogSetIntent: LiveActivityIntent {
 
     @Parameter(title: "Exercise") var exercise: String
     @Parameter(title: "Set") var set: Int
+    @Parameter(title: "Side") var side: String?
 
     init() {}
     init(_ next: NextSet) {
         exercise = next.exercise
         set = next.set
+        side = next.side?.rawValue
     }
 
     func perform() async throws -> some IntentResult {
-        await RestCommands.log(exercise, set)
+        await RestCommands.log(exercise, set, side.flatMap(Side.init(rawValue:)))
         await RestCommands.settle()
         return .result()
     }

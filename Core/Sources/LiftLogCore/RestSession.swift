@@ -3,10 +3,13 @@ import Foundation
 public enum RestKind: String, Codable, Hashable, Sendable {
     /// Rest after a logged set. Its overtime counts toward the session total.
     case working
-    /// Rest after a warm-up set. Overtime shows but is not added to the total.
+    /// Rest after a warm-up set. Its overtime counts toward the session total (including warm-up -> set 1).
     case warmup
     /// Timer test from Settings. Never counted.
     case test
+
+    /// Whether overtime accrued in this rest counts toward the session total.
+    public var countsOvertime: Bool { self != .test }
 }
 
 /// Visual and accounting state of a running rest timer.
@@ -211,6 +214,27 @@ public struct RestSession: Codable, Hashable, Sendable {
     public static let extendBy: TimeInterval = 30
     public static let abandonedAfter: TimeInterval = 4 * 3600
     public static let sessionAbandonedAfter: TimeInterval = 12 * 3600
+    public static let overtimeHapticInterval: TimeInterval = 30
+
+    /// One scheduled haptic moment on Watch and foreground iPhone.
+    public struct HapticMark: Equatable, Hashable, Sendable {
+        public enum Kind: String, Equatable, Hashable, Sendable {
+            /// Rest target reached (green -> yellow, or green -> red when allowance is 0).
+            case targetReached
+            /// Set-time allowance exhausted (yellow -> red).
+            case overtimeStarted
+            /// Recurring reminder every 30s while in red overtime.
+            case overtimeRepeat
+        }
+
+        public var at: Date
+        public var kind: Kind
+
+        public init(at: Date, kind: Kind) {
+            self.at = at
+            self.kind = kind
+        }
+    }
 
     public init() {}
 
@@ -258,7 +282,7 @@ public struct RestSession: Codable, Hashable, Sendable {
     }
 
     private func countedOvertime(at now: Date, allowanceOverride: TimeInterval? = nil) -> TimeInterval {
-        guard let current, current.kind == .working else { return 0 }
+        guard let current, current.kind.countsOvertime else { return 0 }
         if let allowanceOverride {
             let ref = current.pausedAt ?? now
             return max(0, ref.timeIntervalSince(current.endsAt.addingTimeInterval(max(0, allowanceOverride))))
@@ -267,7 +291,7 @@ public struct RestSession: Codable, Hashable, Sendable {
     }
 
     /// Starting a rest ends the one before it and adds that one's overtime to the total.
-    /// Both working and warm-up rests receive a set-time allowance (timer tests keep 0); only working rests bank overtime.
+    /// Both working and warm-up rests receive a set-time allowance and bank overtime (timer tests keep 0 and never bank).
     /// `previousAllowance` overrides the ended rest's allowance using the reps actually logged at the checkmark.
     public mutating func start(key: String, label: String, kind: RestKind, seconds: TimeInterval,
                                allowanceSeconds: TimeInterval = 0, allowanceReps: Int? = nil,
@@ -429,14 +453,26 @@ public struct RestSession: Codable, Hashable, Sendable {
         }
     }
 
-    /// Next moment worth a haptic: rest target zero (unchanged), then each full overtime minute past target + allowance.
-    public func nextMark(after now: Date) -> Date? {
+    /// Next moment worth a haptic:
+    /// 1. Green -> yellow at rest target (`endsAt`)
+    /// 2. Yellow -> red when allowance is exhausted (`overtimeStartsAt`, if allowance > 0)
+    /// 3. Every 30 seconds while in red overtime until logged, paused, or stopped.
+    public func nextHapticMark(after now: Date) -> HapticMark? {
         guard let current, current.pausedAt == nil else { return nil }
-        if now < current.endsAt { return current.endsAt }
+        if now < current.endsAt {
+            return HapticMark(at: current.endsAt, kind: .targetReached)
+        }
         let base = current.overtimeStartsAt
-        if now < base { return base.addingTimeInterval(60) }
-        let minutes = (now.timeIntervalSince(base) / 60).rounded(.down) + 1
-        return base.addingTimeInterval(minutes * 60)
+        if current.allowanceSeconds > 0 && now < base {
+            return HapticMark(at: base, kind: .overtimeStarted)
+        }
+        let steps = floor(now.timeIntervalSince(base) / Self.overtimeHapticInterval) + 1
+        return HapticMark(at: base.addingTimeInterval(steps * Self.overtimeHapticInterval), kind: .overtimeRepeat)
+    }
+
+    /// Next moment worth a haptic (convenience wrapper over `nextHapticMark(after:)`).
+    public func nextMark(after now: Date) -> Date? {
+        nextHapticMark(after: now)?.at
     }
 
     /// ActivityKit `ActivityContent.relevanceScore`: maximum (`100`) while Lift Log has an open,

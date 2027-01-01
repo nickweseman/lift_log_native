@@ -22,6 +22,7 @@ final class PhoneLink: NSObject, ObservableObject {
     private var isDemo = false
     private var isActive = true
     private var retryTask: Task<Void, Never>?
+    private var lastAlertID: String?
     #if DEBUG
     private let logger = Logger(subsystem: "com.nickweseman.liftlog", category: "watch")
     var confirmedState: PhoneState { phone }
@@ -79,25 +80,29 @@ final class PhoneLink: NSObject, ObservableObject {
 
     // MARK: Taps
 
-    func log(_ exercise: Workout.Exercise, set: Int, reps: Int, repsL: Int?) {
-        post(WatchEvent(at: .now, kind: .log, exercise: exercise.id, set: set, reps: reps, repsL: repsL), haptic: .success)
+    func log(_ exercise: Workout.Exercise, set: Int, reps: Int?, repsL: Int?, side: Side? = nil) {
+        post(WatchEvent(at: .now, kind: .log, exercise: exercise.id, set: set, side: side, reps: reps, repsL: repsL), haptic: .success)
     }
 
-    func warmup(_ exercise: Workout.Exercise, step: Int) {
-        post(WatchEvent(at: .now, kind: .warmup, exercise: exercise.id, set: step), haptic: .success)
+    func warmup(_ exercise: Workout.Exercise, step: Int, side: Side? = nil) {
+        post(WatchEvent(at: .now, kind: .warmup, exercise: exercise.id, set: step, side: side), haptic: .success)
     }
 
-    func undoWarmup(_ exercise: Workout.Exercise, step: Int) {
-        post(WatchEvent(at: .now, kind: .undoWarmup, exercise: exercise.id, set: step), haptic: .click)
+    func undoWarmup(_ exercise: Workout.Exercise, step: Int, side: Side? = nil) {
+        post(WatchEvent(at: .now, kind: .undoWarmup, exercise: exercise.id, set: step, side: side), haptic: .click)
     }
 
     func undo(_ last: Workout.LoggedSet) {
-        post(WatchEvent(at: .now, kind: .undo, exercise: last.exercise, set: last.set, undoes: last.event), haptic: .click)
+        post(WatchEvent(at: .now, kind: .undo, exercise: last.exercise, set: last.set, side: last.side, undoes: last.event), haptic: .click)
     }
 
     func pick(_ exercise: Workout.Exercise) {
         guard state.workout.current != exercise.id else { return }
         post(WatchEvent(at: .now, kind: .pick, exercise: exercise.id), haptic: .click)
+    }
+
+    func dismissAlert(_ id: String) {
+        post(WatchEvent(at: .now, kind: .dismissAlert, alertId: id), haptic: .click)
     }
 
     func togglePause() {
@@ -201,6 +206,14 @@ final class PhoneLink: NSObject, ObservableObject {
     private func refresh() {
         let next = isDemo ? state.applying(outbox) : phone.applying(outbox)
         if next != state { state = next }
+        if let alert = state.workout.alert, alert.id != lastAlertID {
+            lastAlertID = alert.id
+            if state.haptics, !isDemo {
+                WKInterfaceDevice.current().play(alert.tone == .positive ? .success : .directionDown)
+            }
+        } else if state.workout.alert == nil {
+            lastAlertID = nil
+        }
         guard !isDemo else { return }
         UserDefaults.standard.set(WatchMessage.encode(phone), forKey: Self.phoneKey)
         UserDefaults.standard.set(WatchMessage.encode(outbox), forKey: Self.outboxKey)

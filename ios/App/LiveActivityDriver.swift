@@ -16,11 +16,11 @@ final class LiveActivityDriver {
     private var last: Task<Void, Never>?
 
     /// Updates run one after another, so an older one can never land last.
-    func show(_ session: RestSession, next: NextSet?, exerciseName: String? = nil) {
+    func show(_ session: RestSession, next: NextSet?, exerciseName: String? = nil, setProgress: SetProgress? = nil) {
         let previous = last
         last = Task {
             await previous?.value
-            await apply(session, next, exerciseName: exerciseName)
+            await apply(session, next, exerciseName: exerciseName, setProgress: setProgress)
         }
     }
 
@@ -31,6 +31,7 @@ final class LiveActivityDriver {
         for session: RestSession,
         next: NextSet?,
         exerciseName: String? = nil,
+        setProgress: SetProgress? = nil,
         at now: Date = .now
     ) -> ActivityContent<RestActivityAttributes.ContentState>? {
         let timer = session.current
@@ -41,23 +42,25 @@ final class LiveActivityDriver {
         let phase = timer?.phase(at: now) ?? .resting
         let staleDate = timer?.nextPhaseTransition(after: now)
         let resolvedName: String? = timer?.kind == .test ? nil : (exerciseName ?? next?.name)
+        let resolvedProgress: SetProgress? = timer?.kind == .test ? nil : setProgress
         return ActivityContent(
             state: RestActivityAttributes.ContentState(
                 timer: timer,
                 banked: session.banked,
                 next: next,
                 phase: phase,
-                exerciseName: resolvedName
+                exerciseName: resolvedName,
+                setProgress: resolvedProgress
             ),
             staleDate: staleDate,
             relevanceScore: session.activityRelevanceScore
         )
     }
 
-    private func apply(_ session: RestSession, _ next: NextSet?, exerciseName: String?) async {
+    private func apply(_ session: RestSession, _ next: NextSet?, exerciseName: String?, setProgress: SetProgress?) async {
         typealias RestActivity = Activity<RestActivityAttributes>
         let live = RestActivity.activities.first { $0.activityState == .active || $0.activityState == .stale }
-        guard let content = Self.makeContent(for: session, next: next, exerciseName: exerciseName) else {
+        guard let content = Self.makeContent(for: session, next: next, exerciseName: exerciseName, setProgress: setProgress) else {
             for activity in RestActivity.activities {
                 let closed = ActivityContent(
                     state: activity.content.state,

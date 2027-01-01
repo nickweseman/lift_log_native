@@ -26,6 +26,7 @@ const WARMUP_NEXT = [{ seconds: 60, reps: 5, label: '5 reps @ 50%' }];
 
 const EX_PREFS_KEY = 'liftlog-native:exercise-prefs';
 const WARMUP_KEY = 'liftlog-native:warmups';
+const SIDE_KEY = 'liftlog-native:sides';
 const OVERTIME_KEY = 'liftlog-native:last-overtime';
 
 function readNative(key) {
@@ -83,6 +84,157 @@ function restTarget(e) {
   return guessCompound(e) ? REST_COMPOUND : REST_ACCESSORY;
 }
 
+// Rest between Right and Left sides for R/L split exercises (local-only).
+// Defaults to the exercise's between-sets rest target until customized.
+function restSidesTarget(e) {
+  const saved = Number(exercisePrefs(e?.id).restSides);
+  if (saved >= REST_MIN && saved <= REST_MAX) return saved;
+  return restTarget(e);
+}
+
+// Local-only per-side completion for R/L split working sets (never synced into cloud sets).
+// Only partial (single-side) rows need entries here; completed rows use `row.logged === true`.
+// {session: ISO date, sets: {exerciseId: {rowIndex: {r: bool, l: bool}}}}
+function sideProgress() {
+  const sessionDate = typeof state !== 'undefined' ? state?.session?.date : null;
+  const saved = readNative(SIDE_KEY);
+  if (saved.session === sessionDate && saved.sets && typeof saved.sets === 'object') return saved;
+  return { session: sessionDate, sets: {} };
+}
+
+function setSideState(e, i, row) {
+  if (!row) return { r: false, l: false };
+  if (!e || !repsRL(e)) {
+    const done = !!row.logged;
+    return { r: done, l: done };
+  }
+  if (row.logged) return { r: true, l: true };
+  const entry = sideProgress().sets[e.id]?.[i];
+  // Never report both sides done when row.logged is false: treat a stale {r: true, l: true} entry as cleared.
+  if (entry?.r === true && entry?.l === true) return { r: false, l: false };
+  return { r: entry?.r === true, l: entry?.l === true };
+}
+
+function writeSetSide(e, i, side, done, row) {
+  const resolvedRow =
+    row !== undefined
+      ? row
+      : typeof state !== 'undefined'
+        ? state?.session?.sets?.[e?.id]?.[i]
+        : null;
+  const cur = setSideState(e, i, resolvedRow);
+  const next = {
+    r: side === 'R' ? !!done : !!cur.r,
+    l: side === 'L' ? !!done : !!cur.l,
+  };
+  const prog = sideProgress();
+  const byEx = (prog.sets[e.id] ||= {});
+  // Store only partial (single-side) state; both-true lives on row.logged and both-false needs no entry.
+  if (next.r === next.l) {
+    delete byEx[i];
+    if (!Object.keys(byEx).length) delete prog.sets[e.id];
+  } else {
+    byEx[i] = next;
+  }
+  writeNative(SIDE_KEY, prog);
+  return next;
+}
+
+function pruneSideProgressForExercise(id, maxRows) {
+  const prog = sideProgress();
+  const byEx = prog.sets[id];
+  if (!byEx) return;
+  let changed = false;
+  for (const key of Object.keys(byEx)) {
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= maxRows) {
+      delete byEx[key];
+      changed = true;
+    }
+  }
+  if (!Object.keys(byEx).length) {
+    delete prog.sets[id];
+    changed = true;
+  }
+  if (changed) writeNative(SIDE_KEY, prog);
+}
+
+function clearSideProgress() {
+  const sessionDate = typeof state !== 'undefined' ? state?.session?.date : null;
+  writeNative(SIDE_KEY, { session: sessionDate, sets: {} });
+}
+
+function reconcileSideProgress() {
+  if (typeof state === 'undefined' || !state?.session) return;
+  const saved = readNative(SIDE_KEY);
+  const sessionDate = state.session.date;
+  if (!saved.sets || typeof saved.sets !== 'object') return;
+  if (saved.session !== sessionDate) {
+    if (Object.keys(saved.sets).length) clearSideProgress();
+    return;
+  }
+  let changed = false;
+  for (const [id, byIdx] of Object.entries(saved.sets)) {
+    const e = typeof ex === 'function' ? ex(id) : null;
+    if (!e || !repsRL(e) || !byIdx || typeof byIdx !== 'object') {
+      delete saved.sets[id];
+      changed = true;
+      continue;
+    }
+    const rows = state.session.sets?.[id];
+    for (const [key, entry] of Object.entries(byIdx)) {
+      const idx = Number(key);
+      const outOfBounds =
+        !Number.isInteger(idx) || idx < 0 || (Array.isArray(rows) && idx >= rows.length);
+      const row = Array.isArray(rows) ? rows[idx] : null;
+      const r = entry?.r === true;
+      const l = entry?.l === true;
+      if (outOfBounds || row?.logged || r === l) {
+        delete byIdx[key];
+        changed = true;
+      }
+    }
+    if (!Object.keys(byIdx).length) {
+      delete saved.sets[id];
+      changed = true;
+    }
+  }
+  if (changed) writeNative(SIDE_KEY, saved);
+}
+
+function isRowComplete(e, i, row) {
+  if (!e || !repsRL(e)) return !!row?.logged;
+  const s = setSideState(e, i, row);
+  return s.r && s.l;
+}
+
+function nextSideForRow(e, i, row) {
+  if (!e || !repsRL(e)) return null;
+  const s = setSideState(e, i, row);
+  if (!s.r) return 'R';
+  if (!s.l) return 'L';
+  return null;
+}
+
+function hasAnyPartialSides() {
+  if (typeof state === 'undefined' || !state?.session) return false;
+  const setsByEx = sideProgress().sets || {};
+  for (const [id, byIdx] of Object.entries(setsByEx)) {
+    const e = typeof ex === 'function' ? ex(id) : null;
+    if (!e || !repsRL(e)) continue;
+    const rows = state.session.sets?.[id];
+    for (const [key, entry] of Object.entries(byIdx || {})) {
+      const idx = Number(key);
+      if (!Number.isInteger(idx) || idx < 0) continue;
+      if (Array.isArray(rows) && (idx >= rows.length || rows[idx]?.logged)) continue;
+      const r = entry?.r === true;
+      const l = entry?.l === true;
+      if (r !== l) return true;
+    }
+  }
+  return false;
+}
+
 const dayKey = (d = new Date()) => `${d.getFullYear()}-${d.getMonth() + 1}-${d.getDate()}`;
 
 // {day, first: {bodyPart: exerciseId}, checked: {exerciseId: [bool]}}; starts over each day.
@@ -121,10 +273,16 @@ function claimFirst(e) {
 
 function warmupPlan(e) {
   const checked = warmupDay().checked[e.id] || [];
-  return (isFirstForPart(e) ? WARMUP_FIRST : WARMUP_NEXT).map((step, i) => ({
-    ...step,
-    done: checked[i] === true,
-  }));
+  const sided = typeof repsRL === 'function' && repsRL(e);
+  return (isFirstForPart(e) ? WARMUP_FIRST : WARMUP_NEXT).map((step, i) => {
+    const raw = checked[i];
+    if (sided) {
+      const doneR = raw === true || raw?.r === true;
+      const doneL = raw === true || raw?.l === true;
+      return { ...step, done: doneR && doneL, doneR, doneL };
+    }
+    return { ...step, done: raw === true };
+  });
 }
 
 function setWarmup(e, i, done) {
@@ -132,6 +290,28 @@ function setWarmup(e, i, done) {
   const day = warmupDay();
   (day.checked[e.id] ||= [])[i] = done;
   writeNative(WARMUP_KEY, day);
+}
+
+function setWarmupSide(e, i, side, done) {
+  if (done) claimFirst(e);
+  const day = warmupDay();
+  const list = (day.checked[e.id] ||= []);
+  const raw = list[i];
+  const curR = raw === true || raw?.r === true;
+  const curL = raw === true || raw?.l === true;
+  const nextR = side === 'R' ? !!done : curR;
+  const nextL = side === 'L' ? !!done : curL;
+  list[i] = { r: nextR, l: nextL };
+  writeNative(WARMUP_KEY, day);
+  return { doneR: nextR, doneL: nextL, done: nextR && nextL };
+}
+
+function warmupStepRestSeconds(e, step, side = null) {
+  if (!step) return 0;
+  if (typeof repsRL === 'function' && repsRL(e) && side === 'R') {
+    return Math.min(step.seconds, restSidesTarget(e));
+  }
+  return step.seconds;
 }
 
 // ---- Set-time allowance formula (matches SetAllowance in Core/Sources/LiftLogCore/RestSession.swift) ----
@@ -157,16 +337,21 @@ function setAllowanceSeconds(reps, repsL = null, config = allowanceConfig()) {
   return config.setup + config.perRep * (r + rl);
 }
 
-function rowReps(e, row) {
+function rowSideReps(e, row, side = null) {
   if (!row) return 0;
-  const r = Math.max(0, Number(row.reps) || 0);
-  const rl = repsRL(e) ? Math.max(0, Number(row.repsL ?? row.reps) || 0) : 0;
-  return r + rl;
+  if (repsRL(e) && side === 'L') return Math.max(0, Number(row.repsL ?? row.reps) || 0);
+  return Math.max(0, Number(row.reps) || 0);
 }
 
-function rowAllowance(e, row, config = allowanceConfig()) {
+function rowReps(e, row, side = null) {
   if (!row) return 0;
-  return setAllowanceSeconds(row.reps, repsRL(e) ? (row.repsL ?? row.reps) : null, config);
+  if (repsRL(e)) return rowSideReps(e, row, side || 'R');
+  return Math.max(0, Number(row.reps) || 0);
+}
+
+function rowAllowance(e, row, config = allowanceConfig(), side = null) {
+  if (!row) return 0;
+  return setAllowanceSeconds(rowReps(e, row, side), null, config);
 }
 
 function warmupStepReps(step) {
@@ -177,14 +362,31 @@ function warmupStepReps(step) {
 }
 
 function warmupTotalReps(e, step) {
-  const r = warmupStepReps(step);
-  return repsRL(e) ? r * 2 : r;
+  return warmupStepReps(step);
 }
 
 function warmupAllowance(e, step, config = allowanceConfig()) {
   if (!step) return 0;
-  const r = warmupStepReps(step);
-  return setAllowanceSeconds(r, repsRL(e) ? r : null, config);
+  return setAllowanceSeconds(warmupStepReps(step), null, config);
+}
+
+// Allowance after completing a warm-up step (or side).
+// Earlier warm-up intervals keep using their own reps; the final warm-up (leading into working Set 1)
+// uses Set 1's pre-populated default reps from the previous workout so Set 1 never gets a short warm-up allowance.
+function warmupNextAllowance(e, plan, stepIndex, config = allowanceConfig()) {
+  const allWarmupsDone = Array.isArray(plan) && plan.length > 0 && plan.every((s) => s.done);
+  if (allWarmupsDone) {
+    const rows = typeof peekSets === 'function' ? peekSets(e.id) : sets(e.id);
+    const firstOpenIndex = rows.findIndex((r, idx) => !isRowComplete(e, idx, r));
+    const idx = firstOpenIndex >= 0 ? firstOpenIndex : 0;
+    const nextRow = rows[idx];
+    const upcomingSide = nextRow ? nextSideForRow(e, idx, nextRow) : null;
+    const reps = nextRow ? rowReps(e, nextRow, upcomingSide) : 8;
+    return { seconds: setAllowanceSeconds(reps, null, config), reps };
+  }
+  const step = plan?.[stepIndex];
+  const reps = warmupStepReps(step);
+  return { seconds: setAllowanceSeconds(reps, null, config), reps };
 }
 
 // ---- Timer display. The timer itself lives in Swift (Core/Sources/LiftLogCore/RestSession.swift). ----
@@ -208,7 +410,7 @@ function restDisplay(timer, banked, now = Date.now()) {
     overSeconds = Math.max(0, (ref - overtimeAt) / 1000),
     phase = leftToTarget > 0 ? 'resting' : allowance > 0 && leftInAllowance > 0 ? 'allowance' : 'overtime',
     over = phase === 'overtime',
-    counts = timer.kind === 'working';
+    counts = timer.kind !== 'test';
   return {
     phase,
     over,
@@ -277,11 +479,11 @@ function allowanceParamsFromNative(source) {
   return { setupSeconds: cfg.setup, secondsPerRep: cfg.perRep };
 }
 
-// Mirrors RestSession.totalOvertime(at:) / Watch total-overage display: banked + running working overtime
-// past `endsAt + allowanceSeconds` (excludes set-time allowance, warm-ups, and timer tests).
+// Mirrors RestSession.totalOvertime(at:) / Watch total-overage display: banked + running overtime
+// past `endsAt + allowanceSeconds` for working and warm-up rests (excludes set-time allowance and timer tests).
 function sessionTotalOverage(timer, banked, now = Date.now()) {
   const hasBase = typeof banked === 'number' && Number.isFinite(banked) && banked >= 0;
-  if (timer && timer.kind === 'working') {
+  if (timer && timer.kind !== 'test') {
     const ref = timer.pausedAt ?? now;
     const allowance = Math.max(0, Number(timer.allowanceSeconds) || 0);
     const running = Math.max(0, (ref - (timer.endsAt + allowance * 1000)) / 1000);
@@ -345,6 +547,42 @@ function buildFinishedTimer({ startedAtMs, finishedAtMs, overageSeconds, allowan
   };
 }
 
+// Efficiency definition: overtime as a percentage of total session time (lower is tighter).
+// Returns null when either metric is absent or sessionSeconds is 0 (never fabricates 0%).
+function overtimeEfficiencyPct(timer) {
+  if (!timer || timer.sessionSeconds == null || timer.sessionSeconds <= 0 || timer.overageSeconds == null) {
+    return null;
+  }
+  return Math.round((timer.overageSeconds / timer.sessionSeconds) * 1000) / 10;
+}
+
+function formatEfficiencyPct(pct) {
+  if (pct == null || !Number.isFinite(pct)) return '';
+  return (pct % 1 === 0 ? String(pct) : pct.toFixed(1)) + '%';
+}
+
+// Chronological series of sessions with stored timer data for the History chart.
+// Sessions without sessionSeconds or overageSeconds are omitted (never plotted as zero).
+function historyTimerSeries(history = typeof state !== 'undefined' ? state.history : []) {
+  const points = [];
+  for (const h of history || []) {
+    const timer = readSessionTimer(h);
+    if (!timer || (timer.sessionSeconds == null && timer.overageSeconds == null)) continue;
+    const t = new Date(h.date).getTime();
+    if (Number.isNaN(t)) continue;
+    points.push({
+      id: h.id,
+      t,
+      date: h.date,
+      category: h.category || 'Workout',
+      sessionSeconds: timer.sessionSeconds,
+      overageSeconds: timer.overageSeconds,
+      efficiencyPct: overtimeEfficiencyPct(timer),
+    });
+  }
+  return points.sort((a, b) => a.t - b.t);
+}
+
 // Formats displayable timer stats for a history entry; omits unknown fields and returns '' when absent.
 function formatTimerStats(entry) {
   const t = readSessionTimer(entry);
@@ -352,5 +590,7 @@ function formatTimerStats(entry) {
   const parts = [];
   if (t.sessionSeconds != null) parts.push('Session ' + clock(t.sessionSeconds));
   if (t.overageSeconds != null) parts.push('Overage ' + clock(t.overageSeconds));
+  const pct = overtimeEfficiencyPct(t);
+  if (pct != null) parts.push(formatEfficiencyPct(pct) + ' overtime');
   return parts.join(' · ');
 }

@@ -79,7 +79,8 @@ test('warm-ups: 30/60/60 for the first exercise of a body part, one 60 after; no
     [
       ['warmup', 30, 50, 10],
       ['warmup', 60, 30, 5],
-      ['warmup', 60, 22, 3],
+      // Last warm-up (3 of 3) leads into Set 1 -> uses Set 1's prefilled 8 reps (42s), not 3 reps (22s) (A1)
+      ['warmup', 60, 42, 8],
     ],
   );
   assert.deepEqual(plan('t1'), [30, 60, 60]); // keeps its three
@@ -222,7 +223,9 @@ test('timer text: countdown, allowance, overtime, pause, session total', async (
   const t = { kind: 'working', endsAt: 190000, allowanceSeconds: 0 };
   assert.deepEqual(show(t), { phase: 'resting', over: false, paused: false, text: '1:30', total: '0:00' });
   assert.deepEqual(show({ ...t, endsAt: 35000 }, 60), { phase: 'overtime', over: true, paused: false, text: '+1:05', total: '2:05' });
-  assert.deepEqual(show({ ...t, endsAt: 35000, kind: 'warmup' }, 60).total, '1:00');
+  // Warm-up overtime counts toward session total (A2); timer tests never count.
+  assert.deepEqual(show({ ...t, endsAt: 35000, kind: 'warmup' }, 60).total, '2:05');
+  assert.deepEqual(show({ ...t, endsAt: 35000, kind: 'test' }, 60).total, '1:00');
   assert.deepEqual(show({ ...t, pausedAt: 150000 }).text, '0:40');
   // Allowance window (endsAt = 80s, allowance = 38s -> overtimeAt = 118s; at now=100s -> 18s left in allowance)
   assert.deepEqual(show({ kind: 'working', endsAt: 80000, allowanceSeconds: 38 }, 60), {
@@ -336,7 +339,7 @@ test('previous-set proxy defaults displayed allowance when logged reps differ fr
   assert.equal(app.run('native.timer.allowanceSeconds'), 34);
 });
 
-test('warm-up sets transition resting -> amber allowance -> red overtime without adding to session overtime', async () => {
+test('warm-up sets transition resting -> amber allowance -> red overtime and add to session overtime', async () => {
   const app = await loadApp({ now: '2026-12-30T18:00:00.000Z' });
   app.run("setCat('Back'); openEx('t1'); toggleWarmup('t1', 0)");
   await settle();
@@ -354,16 +357,16 @@ test('warm-up sets transition resting -> amber allowance -> red overtime without
   assert.match(app.html('restbar'), />0:45</);
   assert.match(app.html('restbar'), /Session overtime 0:00/);
 
-  // At +85s (5s past 30s + 50s allowance): red overtime +0:05, still 0:00 session overtime
+  // At +85s (5s past 30s + 50s allowance): red overtime +0:05, session overtime 0:05 (A2)
   app.run("setNow('2026-12-30T18:01:25.000Z'); tickRestBar()");
   assert.match(app.html('restbar'), /class="restbox over"/);
   assert.match(app.html('restbar'), /\+0:05/);
-  assert.match(app.html('restbar'), /Session overtime 0:00/);
+  assert.match(app.html('restbar'), /Session overtime 0:05/);
 
-  // Logging Set 1 afterwards banks 0 overtime from the warm-up
+  // Logging Set 1 (8 reps -> 42s actual allowance) at +85s banks 85 - (30 + 42) = 13s overtime from warm-up -> Set 1
   app.run("toggle('t1', 0)");
   await settle();
-  assert.equal(app.json('native.banked'), 0);
+  assert.equal(app.json('native.banked'), 13);
 });
 
 test('-30s button appears beside +30s, subtracts 30s, clamps at target, and +30s exits allowance/overtime', async () => {
@@ -528,16 +531,16 @@ test('finished native session stores timer with startedAt, finishedAt, sessionSe
     allowance: { setupSeconds: 10, secondsPerRep: 4 },
   });
 
-  // Set 1 at 15:45:00Z (8 reps -> 150s rest + 42s allowance = 192s -> overtime starts at 15:48:12Z)
-  app.run("setNow('2026-12-31T15:45:00.000Z'); toggle('t1', 0)");
+  // Set 1 at 15:43:00Z (within 30s rest + 42s Set 1 allowance -> 0s warm-up overtime; Set 1 starts 150s + 42s -> overtime 15:46:12Z)
+  app.run("setNow('2026-12-31T15:43:00.000Z'); toggle('t1', 0)");
   await settle();
-  // Set 2 at 15:48:52Z (+40s allowance-adjusted overtime banked; next overtime starts at 15:52:04Z)
-  app.run("setNow('2026-12-31T15:48:52.000Z'); toggle('t1', 1)");
+  // Set 2 at 15:46:52Z (+40s allowance-adjusted overtime banked; next overtime starts at 15:50:04Z)
+  app.run("setNow('2026-12-31T15:46:52.000Z'); toggle('t1', 1)");
   await settle();
   assert.equal(app.json('state.session.timer.overageSeconds'), 40);
 
-  // Final set (set 3) at 15:52:29Z (+25s allowance-adjusted overtime banked -> 65s total, timer stops)
-  app.run("setNow('2026-12-31T15:52:29.000Z'); toggle('t1', 2)");
+  // Final set (set 3) at 15:50:29Z (+25s allowance-adjusted overtime banked -> 65s total, timer stops)
+  app.run("setNow('2026-12-31T15:50:29.000Z'); toggle('t1', 2)");
   await settle();
   assert.equal(app.json('state.session.timer.overageSeconds'), 65);
   assert.equal(app.json('native.banked'), 65);
@@ -645,7 +648,7 @@ test('PWA round-trip: state with timer passes through upstream cleanState, JSON 
   ];
 
   // 1. Upstream cleanState + JSON stringify/parse round-trip
-  const app = await loadApp({ data });
+  const app = await loadApp({ data, now: '2026-12-31T19:00:00.000Z' });
   const cleaned = app.json(`cleanState(JSON.parse(JSON.stringify(${JSON.stringify(data)})))`);
   assert.deepEqual(cleaned.history[0].timer, timer);
   assert.deepEqual(cleaned.session.timer, inProgressTimer);
@@ -762,16 +765,17 @@ test('nullable and partial timer safety: absent, null, and partial timer entries
 });
 
 test('in-progress session relaunch preserves startedAt and accumulated overage across fresh plugin and boot state', async () => {
-  // Start a session: warm-up at 15:42:00Z, set 1 at 15:45:00Z (150s rest + 42s allowance -> overtime at 15:48:12Z),
-  // set 2 at 15:49:02Z (+50s overtime -> next overtime at 15:52:14Z), final set at 15:52:34Z (+20s -> 70s total)
+  // Start a session: warm-up at 15:42:00Z, set 1 at 15:43:00Z (within 30s+42s warm-up allowance -> 0s;
+  // 150s rest + 42s allowance -> overtime at 15:46:12Z), set 2 at 15:47:02Z (+50s -> next overtime at 15:50:14Z),
+  // final set at 15:50:34Z (+20s -> 70s total)
   const first = await loadApp({ now: '2026-12-31T15:42:00.000Z' });
   first.run("setCat('Back'); openEx('t1'); toggleWarmup('t1', 0)");
   await settle();
-  first.run("setNow('2026-12-31T15:45:00.000Z'); toggle('t1', 0)");
+  first.run("setNow('2026-12-31T15:43:00.000Z'); toggle('t1', 0)");
   await settle();
-  first.run("setNow('2026-12-31T15:49:02.000Z'); toggle('t1', 1)");
+  first.run("setNow('2026-12-31T15:47:02.000Z'); toggle('t1', 1)");
   await settle();
-  first.run("setNow('2026-12-31T15:52:34.000Z'); toggle('t1', 2)");
+  first.run("setNow('2026-12-31T15:50:34.000Z'); toggle('t1', 2)");
   await settle();
   await first.upload();
 
@@ -1103,4 +1107,359 @@ test('discarding a leftover timer at launch never overwrites a PWA workout saved
   await launchAfterPwaFinish({ logWarmup: true, failFirstPull: false });
   await launchAfterPwaFinish({ logWarmup: true, failFirstPull: true });
   await launchAfterPwaFinish({ logWarmup: false, failFirstPull: true });
+});
+
+test('A1: Set 1 allowance uses pre-populated default reps from previous workout after 3-rep or 5-rep last warm-up', async () => {
+  const data = sampleState();
+  // Previous workout had 8 reps on t1 and t2 so Set 1 pre-populates at 8 reps (10 + 4*8 = 42s)
+  data.history = [
+    {
+      id: 'prev-1',
+      date: '2026-12-28T15:00:00Z',
+      category: 'Back',
+      sets: {
+        t1: [
+          { weight: 90, reps: 8, logged: true },
+          { weight: 90, reps: 8, logged: true },
+          { weight: 90, reps: 8, logged: true },
+        ],
+        t2: [
+          { weight: 70, reps: 8, logged: true },
+          { weight: 70, reps: 8, logged: true },
+          { weight: 70, reps: 8, logged: true },
+        ],
+      },
+      notes: {},
+      orders: {},
+    },
+  ];
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1')");
+  // First exercise for Back: 3 warm-ups (10, 5, 3 reps)
+  app.run("toggleWarmup('t1', 0)"); // warm-up 1 -> warm-up 2: uses 10 reps (50s)
+  app.run("toggleWarmup('t1', 1)"); // warm-up 2 -> warm-up 3: uses 5 reps (30s)
+  app.run("toggleWarmup('t1', 2)"); // last warm-up (3 reps) -> Set 1: uses default 8 reps (42s)!
+  await settle();
+  assert.deepEqual(
+    app.calls('startRest').map((c) => [c.key, c.seconds, c.allowance, c.allowanceReps]),
+    [
+      ['warmup:t1:0', 30, 50, 10],
+      ['warmup:t1:1', 60, 30, 5],
+      ['warmup:t1:2', 60, 42, 8],
+    ],
+  );
+
+  // Subsequent exercise for same body part (t2): 1 warm-up (5 reps) -> Set 1: uses default 8 reps (42s), not 5 (30s)!
+  app.run("openEx('t2'); toggleWarmup('t2', 0)");
+  await settle();
+  const t2Call = app.calls('startRest').at(-1);
+  assert.deepEqual([t2Call.key, t2Call.seconds, t2Call.allowance, t2Call.allowanceReps], ['warmup:t2:0', 60, 42, 8]);
+});
+
+test('A2: Session overtime total includes warm-up -> Set 1 overage (Jan 1 Shoulder Press sequence)', async () => {
+  const app = await loadApp({ now: '2027-01-01T15:00:00.000Z' });
+  app.run("setCat('Back'); openEx('t1')");
+  // Complete warm-ups 1, 2, 3 (last warm-up at 15:02:00Z -> 60s rest + 42s Set 1 allowance = overtime at 15:03:42Z)
+  app.run("toggleWarmup('t1', 0)");
+  app.run("setNow('2027-01-01T15:00:40.000Z'); toggleWarmup('t1', 1)");
+  app.run("setNow('2027-01-01T15:02:00.000Z'); toggleWarmup('t1', 2)");
+  await settle();
+
+  // Set 1 logged at 15:04:42Z -> exactly 60s over warm-up -> Set 1 allowance!
+  app.run("setNow('2027-01-01T15:04:42.000Z'); toggle('t1', 0)");
+  await settle();
+  assert.equal(app.json('native.banked'), 60);
+  // During Set 2 rest (15:05:30Z): total shows 1:00, NOT 0:00!
+  app.run("setNow('2027-01-01T15:05:30.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /Session overtime 1:00/);
+
+  // Set 2 overtime starts at 15:04:42 + 150s + 42s = 15:07:54Z.
+  // At 15:09:47Z (+113s = +1:53 current overtime): total shows 2:53 (60 + 113), NOT 1:53!
+  app.run("setNow('2027-01-01T15:09:47.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /\+1:53/);
+  assert.match(app.html('restbar'), /Session overtime 2:53/);
+
+  // Log Set 2 at +113s -> before Set 3 while resting, total is 173s (2:53), NOT 113s!
+  app.run("toggle('t1', 1)");
+  await settle();
+  assert.equal(app.json('native.banked'), 173);
+  app.run("setNow('2027-01-01T15:10:20.000Z'); tickRestBar()");
+  assert.match(app.html('restbar'), /Session overtime 2:53/);
+});
+
+test('A3: R/L split exercises have per-side checkmarks, separate R<->L and between-sets rest settings, and timers between every step', async () => {
+  const data = sampleState();
+  data.exercises[2].repsRL = true; // t3 is unilateral R/L
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+  app.run("openEx('t3')");
+  const html = app.html('view');
+
+  // No single checkmark covering both R and L on working sets; per-side R and L checkmarks on warm-ups & working sets
+  assert.ok(!html.includes(`onclick="toggle('t3',0)"`), 'R/L set must not have a single combined checkmark');
+  assert.ok(html.includes(`onclick="toggleSide('t3',0,'R')"`));
+  assert.ok(html.includes(`onclick="toggleSide('t3',0,'L')"`));
+  assert.ok(html.includes(`onclick="toggleWarmupSide('t3',0,'R')"`));
+  assert.ok(html.includes(`onclick="toggleWarmupSide('t3',0,'L')"`));
+
+  // Two editable local per-exercise rest settings: R<->L and between sets (default both 120s)
+  assert.match(html, /Rest between R and L \(this phone only\)[\s\S]*2:00/);
+  assert.match(html, /Rest between sets \(this phone only\)[\s\S]*2:00/);
+  app.run("changeRestSides('t3', -4); changeRest('t3', 2)"); // 120 - 60 = 60s R<->L; 120 + 30 = 150s between sets
+  assert.equal(app.run("restSidesTarget(ex('t3'))"), 60);
+  assert.equal(app.run("restTarget(ex('t3'))"), 150);
+
+  // Full sequence: warm-up R -> warm-up L -> ... -> set 1 R -> set 1 L -> ... -> final set L
+  app.run("toggleWarmupSide('t3', 0, 'R')");
+  app.run("toggleWarmupSide('t3', 0, 'L')");
+  app.run("toggleWarmupSide('t3', 1, 'R')");
+  app.run("toggleWarmupSide('t3', 1, 'L')");
+  app.run("toggleWarmupSide('t3', 2, 'R')");
+  app.run("toggleWarmupSide('t3', 2, 'L')");
+  await settle();
+  const wuCalls = app.calls('startRest');
+  assert.deepEqual(
+    wuCalls.map((c) => [c.key, c.seconds, c.allowanceReps]),
+    [
+      ['warmup:t3:0:R', 30, 10], // min(30, 60) = 30
+      ['warmup:t3:0:L', 30, 10],
+      ['warmup:t3:1:R', 60, 5],
+      ['warmup:t3:1:L', 60, 5],
+      ['warmup:t3:2:R', 60, 3],
+      ['warmup:t3:2:L', 60, 8], // last warm-up L leads into Set 1 R (default 8 reps)
+    ],
+  );
+
+  // Set 1 R -> R<->L rest (60s); row not yet marked logged=true in cloud!
+  app.run("toggleSide('t3', 0, 'R')");
+  await settle();
+  assert.equal(app.json("sets('t3')[0].logged"), false);
+  const set1R = app.calls('startRest').at(-1);
+  assert.deepEqual([set1R.key, set1R.seconds, set1R.allowanceReps], ['set:t3:0:R', 60, 8]);
+
+  // Set 1 L -> completes Set 1 (logged=true) and starts between-sets rest (150s)!
+  app.run("toggleSide('t3', 0, 'L')");
+  await settle();
+  assert.equal(app.json("sets('t3')[0].logged"), true);
+  const set1L = app.calls('startRest').at(-1);
+  assert.deepEqual([set1L.key, set1L.seconds, set1L.allowanceReps], ['set:t3:0:L', 150, 8]);
+
+  // Complete Set 2 R/L and Set 3 R/L -> final Set 3 L stops timer!
+  app.run("toggleSide('t3', 1, 'R'); toggleSide('t3', 1, 'L'); toggleSide('t3', 2, 'R')");
+  await settle();
+  assert.equal(app.calls('startRest').at(-1).key, 'set:t3:2:R');
+  assert.equal(app.calls('startRest').at(-1).seconds, 60);
+  app.run("toggleSide('t3', 2, 'L')");
+  await settle();
+  assert.equal(app.calls('stopForFinalSet').at(-1).key, 'set:t3:2:L');
+
+  // Local-only restSides / partial side keys never leak into cloud workout data
+  await app.upload();
+  const cloudText = JSON.stringify(app.cloud());
+  assert.ok(!cloudText.includes('restSides'));
+  assert.ok(!cloudText.includes('loggedR'));
+});
+
+test('A3 regression: removeSet + addSet clears full and partial R/L side state so re-added rows start unchecked', async () => {
+  // Case 1: full R+L on set 3 -> removeSet -> addSet -> new set 3 is unchecked on phone & Watch, finish saves 2 sets
+  const dataFull = sampleState();
+  dataFull.exercises[2].repsRL = true;
+  const appFull = await loadApp({ data: dataFull, now: '2027-01-01T15:00:00.000Z' });
+  appFull.run("openEx('t3')");
+  appFull.run(
+    "toggleSide('t3', 0, 'R'); toggleSide('t3', 0, 'L'); toggleSide('t3', 1, 'R'); toggleSide('t3', 1, 'L'); toggleSide('t3', 2, 'R'); toggleSide('t3', 2, 'L')",
+  );
+  await settle();
+  appFull.run("removeSet('t3'); addSet('t3')");
+  await settle();
+  assert.deepEqual(appFull.json("setSideState(ex('t3'), 2, sets('t3')[2])"), { r: false, l: false });
+  assert.equal(appFull.json("sets('t3')[2].logged"), false);
+  const htmlFull = appFull.html('view');
+  assert.ok(htmlFull.includes('aria-label="Complete set 3 right"'));
+  assert.ok(htmlFull.includes('aria-label="Complete set 3 left"'));
+  assert.ok(!htmlFull.includes('aria-label="Undo set 3 right"'));
+  assert.ok(!htmlFull.includes('aria-label="Undo set 3 left"'));
+  const watchRowFull = appFull
+    .json('Capacitor.Plugins.LiftLogNative.workout')
+    .exercises.find((e) => e.id === 't3').sets[2];
+  assert.deepEqual([watchRowFull.loggedR, watchRowFull.loggedL, watchRowFull.logged], [false, false, false]);
+  appFull.run('finish()');
+  await settle();
+  await appFull.upload();
+  assert.equal(appFull.cloud().history[0].sets.t3.length, 2);
+
+  // Case 2: partial R only on set 3 -> removeSet -> addSet -> new set 3 starts unchecked on phone & Watch
+  const dataPartial = sampleState();
+  dataPartial.exercises[2].repsRL = true;
+  const appPartial = await loadApp({ data: dataPartial, now: '2027-01-01T15:00:00.000Z' });
+  appPartial.run("openEx('t3'); toggleSide('t3', 2, 'R')");
+  await settle();
+  assert.deepEqual(appPartial.json("setSideState(ex('t3'), 2, sets('t3')[2])"), { r: true, l: false });
+  appPartial.run("removeSet('t3'); addSet('t3')");
+  await settle();
+  assert.deepEqual(appPartial.json("setSideState(ex('t3'), 2, sets('t3')[2])"), { r: false, l: false });
+  assert.equal(appPartial.run('hasAnyPartialSides()'), false);
+  const htmlPartial = appPartial.html('view');
+  assert.ok(htmlPartial.includes('aria-label="Complete set 3 right"'));
+  assert.ok(htmlPartial.includes('aria-label="Complete set 3 left"'));
+  const watchRowPartial = appPartial
+    .json('Capacitor.Plugins.LiftLogNative.workout')
+    .exercises.find((e) => e.id === 't3').sets[2];
+  assert.deepEqual([watchRowPartial.loggedR, watchRowPartial.loggedL, watchRowPartial.logged], [false, false, false]);
+});
+
+test('A3/A6 regression: undoing one side of a set logged without a local side record preserves the other side', async () => {
+  const data = sampleState();
+  data.exercises[2].repsRL = true;
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+  app.run("openEx('t3')");
+  // Set 1 completed via webToggle (or pulled from PWA) with no liftlog-native:sides entry
+  app.run("webToggle('t3', 0)");
+  await settle();
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: true, l: true });
+
+  // Undo R -> L must stay done (not wiped!)
+  app.run("toggleSide('t3', 0, 'R')");
+  await settle();
+  assert.equal(app.json("sets('t3')[0].logged"), false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: false, l: true });
+  const html = app.html('view');
+  assert.ok(html.includes('aria-label="Complete set 1 right"'));
+  assert.ok(html.includes('aria-label="Undo set 1 left"'));
+  const watchRow = app
+    .json('Capacitor.Plugins.LiftLogNative.workout')
+    .exercises.find((e) => e.id === 't3').sets[0];
+  assert.deepEqual([watchRow.loggedR, watchRow.loggedL, watchRow.logged], [false, true, false]);
+
+  // Same for undoing L on a set logged without a local side record -> R stays done
+  app.run("webToggle('t3', 1); toggleSide('t3', 1, 'L')");
+  await settle();
+  assert.equal(app.json("sets('t3')[1].logged"), false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 1, sets('t3')[1])"), { r: true, l: false });
+});
+
+test('A3 regression: a row unlogged in the PWA (or with a stale {r:true,l:true} entry) never shows both sides done', async () => {
+  const data = sampleState();
+  data.exercises[2].repsRL = true;
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+  app.run("openEx('t3'); toggleSide('t3', 0, 'R'); toggleSide('t3', 0, 'L')");
+  await settle();
+  await app.upload();
+  assert.equal(app.cloud().session.sets.t3[0].logged, true);
+
+  // Inject a legacy {r: true, l: true} entry too so both current and upgraded storage are covered
+  app.run(
+    "localStorage.setItem(SIDE_KEY, JSON.stringify({ session: state.session.date, sets: { t3: { 0: { r: true, l: true } } } }))",
+  );
+
+  // Simulate the set being unchecked in the PWA and pulled back into native
+  const pwaUnchecked = structuredClone(app.cloud());
+  pwaUnchecked.session.sets.t3[0].logged = false;
+  app.store.map.set('shared-workout-database', JSON.stringify(pwaUnchecked));
+  await app.run('pull(true)');
+  await settle();
+
+  assert.equal(app.json("sets('t3')[0].logged"), false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: false, l: false });
+  assert.equal(app.run('hasAnyPartialSides()'), false);
+  const html = app.html('view');
+  assert.ok(html.includes('aria-label="Complete set 1 right"'));
+  assert.ok(html.includes('aria-label="Complete set 1 left"'));
+  const watchRow = app
+    .json('Capacitor.Plugins.LiftLogNative.workout')
+    .exercises.find((e) => e.id === 't3').sets[0];
+  assert.deepEqual([watchRow.loggedR, watchRow.loggedL, watchRow.logged], [false, false, false]);
+
+  // Even without a pull (row unlogged outside toggleSide while a stale {r:true,l:true} entry exists),
+  // setSideState treats the entry as stale and tapping R checks only R (does not falsely complete L).
+  app.run(
+    "localStorage.setItem(SIDE_KEY, JSON.stringify({ session: state.session.date, sets: { t3: { 0: { r: true, l: true } } } }))",
+  );
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: false, l: false });
+  app.run("toggleSide('t3', 0, 'R')");
+  await settle();
+  assert.equal(app.json("sets('t3')[0].logged"), false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: true, l: false });
+});
+
+test('A5: History chart plots session time + overtime over time, omits missing-timer sessions, and labels efficiency', async () => {
+  const data = sampleState();
+  data.history = [
+    {
+      id: 'h-newest',
+      date: '2027-01-01T16:00:00Z',
+      category: 'Shoulders & Legs',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+      timer: {
+        startedAt: '2027-01-01T15:00:00Z',
+        finishedAt: '2027-01-01T16:00:00Z',
+        sessionSeconds: 3600,
+        overageSeconds: 360, // 10% overtime
+        allowance: { setupSeconds: 10, secondsPerRep: 4 },
+      },
+    },
+    {
+      id: 'h-pwa-no-timer',
+      date: '2026-12-31T16:00:00Z',
+      category: 'Back',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+    },
+    {
+      id: 'h-partial-session-only',
+      date: '2026-12-30T16:00:00Z',
+      category: 'Chest & Abs',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+      timer: { sessionSeconds: 2400 },
+    },
+    {
+      id: 'h-oldest',
+      date: '2026-12-28T16:00:00Z',
+      category: 'Back',
+      sets: { t1: [{ weight: 50, reps: 8, logged: true }] },
+      notes: {},
+      orders: {},
+      timer: {
+        startedAt: '2026-12-28T15:00:00Z',
+        finishedAt: '2026-12-28T15:50:00Z',
+        sessionSeconds: 3000,
+        overageSeconds: 600, // 20% overtime
+        allowance: { setupSeconds: 10, secondsPerRep: 4 },
+      },
+    },
+  ];
+  const app = await loadApp({ data, now: '2027-01-01T17:00:00.000Z' });
+  app.run("go('history')");
+  const html = app.html('view');
+
+  // Series omits h-pwa-no-timer (3 timed sessions, never 4 with a fake zero!)
+  const series = app.json('historyTimerSeries()');
+  assert.equal(series.length, 3);
+  assert.deepEqual(series.map((p) => p.id), ['h-oldest', 'h-partial-session-only', 'h-newest']);
+  assert.equal(series[0].efficiencyPct, 20);
+  assert.equal(series[1].overageSeconds, null); // missing metric stays null, never 0
+  assert.equal(series[1].efficiencyPct, null);
+  assert.equal(series[2].efficiencyPct, 10);
+
+  // Chart renders SVG with both series legends, efficiency definition label, and latest/avg efficiency
+  assert.match(html, /Session time &amp; overtime[\s\S]*3 timed sessions/);
+  assert.match(html, /<svg class="chart history-chart"/);
+  assert.match(html, /Session time<\/span><span><i[^>]*><\/i>Overtime/);
+  assert.match(html, /Overtime % = overtime ÷ session time/);
+  assert.match(html, /Latest 10% · Avg 15%/);
+
+  // Overtime series has 2 dots (h-oldest and h-newest), NOT 3 (h-partial-session-only is a gap, never plotted as 0)
+  const redDots = html.match(/<circle[^>]*fill="#ff6b70"\/>/g) || [];
+  const blueDots = html.match(/<circle[^>]*fill="#338ced"\/>/g) || [];
+  assert.equal(blueDots.length, 3);
+  assert.equal(redDots.length, 2);
+
+  // Per-session cards display efficiency when both totals exist, and omit it when partial
+  assert.match(html, /Session 1:00:00 · Overage 6:00 · 10% overtime/);
+  assert.match(html, /Session 50:00 · Overage 10:00 · 20% overtime/);
+  assert.match(html, /class="tiny timerstats">Session 40:00<\/div>/);
 });

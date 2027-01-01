@@ -15,7 +15,8 @@ let native = {
   ...nativeBoot.state,
 };
 let finishingSession = 0,
-  pullingCloud = 0;
+  pullingCloud = 0,
+  activeProgressionAlert = null;
 
 const WATCH_STARTS_KEY = 'liftlog-native:watch-starts';
 
@@ -68,8 +69,11 @@ function sessionHasLoggedWork() {
   if (Object.values(state.session.sets || {}).some((rows) => (rows || []).some((row) => row?.logged))) {
     return true;
   }
+  if (typeof hasAnyPartialSides === 'function' && hasAnyPartialSides()) return true;
   if (typeof warmupPlan !== 'function' || !Array.isArray(state.exercises)) return false;
-  return state.exercises.some((exercise) => warmupPlan(exercise).some((step) => step.done));
+  return state.exercises.some((exercise) =>
+    warmupPlan(exercise).some((step) => step.done || step.doneR || step.doneL),
+  );
 }
 
 function nativeSessionEmpty() {
@@ -355,8 +359,8 @@ function tickRestBar() {
 
 // ---- Logging a set starts its rest ----
 
-// Updates displayed allowance only when the user explicitly edits the upcoming unlogged set's reps.
-function syncEditedAllowance(id, rowIndex) {
+// Updates displayed allowance only when the user explicitly edits the upcoming unlogged set/side's reps.
+function syncEditedAllowance(id, rowIndex, editedKey) {
   if (!native.timer || native.timer.kind === 'test') return;
   const match = /^(?:set|warmup):([^:]+):/.exec(native.timer.key || '');
   const currentId = typeof todayRecord === 'function' ? todayRecord().current : selected;
@@ -365,11 +369,14 @@ function syncEditedAllowance(id, rowIndex) {
   const e = ex(activeId);
   if (!e) return;
   const rows = typeof peekSets === 'function' ? peekSets(e.id) : sets(e.id);
-  const nextIdx = rows.findIndex((r) => !r.logged);
+  const nextIdx = rows.findIndex((r, idx) => !isRowComplete(e, idx, r));
   if (nextIdx < 0 || (rowIndex != null && rowIndex !== nextIdx)) return;
   const nextRow = rows[nextIdx];
-  const seconds = rowAllowance(e, nextRow);
-  const reps = rowReps(e, nextRow);
+  const upcomingSide = nextSideForRow(e, nextIdx, nextRow);
+  if (upcomingSide === 'R' && editedKey === 'repsL') return;
+  if (upcomingSide === 'L' && editedKey === 'reps') return;
+  const seconds = rowAllowance(e, nextRow, allowanceConfig(), upcomingSide);
+  const reps = rowReps(e, nextRow, upcomingSide);
   if (seconds !== native.timer.allowanceSeconds || reps !== native.timer.allowanceReps) {
     nativeRun('setAllowance', { seconds, reps });
   }
@@ -377,14 +384,19 @@ function syncEditedAllowance(id, rowIndex) {
 
 const webToggle = toggle;
 toggle = function (id, i) {
+  const e = ex(id);
+  if (e && repsRL(e)) {
+    const rows = sets(id);
+    const nextSide = nextSideForRow(e, i, rows[i]) || 'L';
+    return toggleSide(id, i, nextSide);
+  }
   const before = !!sets(id)[i]?.logged;
   webToggle(id, i);
   const rows = sets(id);
   const after = !!rows[i]?.logged;
   if (before === after) return;
   noteLogged(id, i);
-  const e = ex(id),
-    key = `set:${id}:${i}`;
+  const key = `set:${id}:${i}`;
   if (after) {
     claimFirst(e);
     // Previous set's reps are the default proxy for the displayed allowance; recorded overtime
@@ -408,52 +420,191 @@ toggle = function (id, i) {
   } else nativeRun('undoRest', { key });
 };
 
+function toggleSide(id, i, side) {
+  const e = ex(id);
+  if (!e || !repsRL(e)) return toggle(id, i);
+  const rows = sets(id);
+  const row = rows[i];
+  if (!row) return;
+  const before = setSideState(e, i, row);
+  const wasDone = side === 'R' ? before.r : before.l;
+  const nextDone = !wasDone;
+  const key = `set:${id}:${i}:${side}`;
+  const after = writeSetSide(e, i, side, nextDone, row);
+  const nowBoth = after.r && after.l;
+  if (nowBoth !== !!row.logged) {
+    webToggle(id, i);
+  } else {
+    render();
+  }
+  noteLogged(id, i, null, side, nextDone);
+  if (nextDone) {
+    claimFirst(e);
+    const loggedReps = rowSideReps(e, row, side);
+    const prevAllowance = setAllowanceSeconds(loggedReps, null);
+    if (!nowBoth) {
+      // Other side of this set is next -> R<->L rest with that side's reps allowance.
+      const otherSide = after.r ? 'L' : 'R';
+      const otherReps = rowSideReps(e, row, otherSide);
+      nativeRun('startRest', {
+        key,
+        label: e.name,
+        kind: 'working',
+        seconds: restSidesTarget(e),
+        allowance: setAllowanceSeconds(otherReps, null),
+        allowanceReps: otherReps,
+        previousAllowance: prevAllowance,
+      });
+    } else if (rows.some((r, idx) => idx !== i && !isRowComplete(e, idx, r))) {
+      // Full set complete and more sets remain -> between-sets rest with logged side's reps proxy.
+      nativeRun('startRest', {
+        key,
+        label: e.name,
+        kind: 'working',
+        seconds: restTarget(e),
+        allowance: prevAllowance,
+        allowanceReps: loggedReps,
+        previousAllowance: prevAllowance,
+      });
+    } else {
+      nativeRun('stopForFinalSet', { key, previousAllowance: prevAllowance });
+    }
+  } else {
+    nativeRun('undoRest', { key });
+  }
+  publishWorkout();
+}
+
 const webChange = change;
 change = function (id, i, k, delta) {
   webChange(id, i, k, delta);
-  if (k === 'reps' || k === 'repsL') syncEditedAllowance(id, i);
+  if (k === 'reps' || k === 'repsL') syncEditedAllowance(id, i, k);
+};
+
+const webRemoveSet = removeSet;
+removeSet = function (id) {
+  const before = sets(id).length;
+  webRemoveSet(id);
+  const after = sets(id).length;
+  if (after < before) {
+    pruneSideProgressForExercise(id, after);
+    if (typeof publishWorkout === 'function') publishWorkout();
+  }
+};
+
+const webSetOrder = setOrder;
+setOrder = function (id, order) {
+  const hadSets = state.session.sets[id] !== undefined;
+  webSetOrder(id, order);
+  if (hadSets && state.session.sets[id] === undefined) {
+    pruneSideProgressForExercise(id, 0);
+    render();
+    if (typeof publishWorkout === 'function') publishWorkout();
+  }
 };
 
 function toggleWarmup(id, i) {
-  const e = ex(id),
-    step = warmupPlan(e)[i],
+  const e = ex(id);
+  if (!e) return;
+  if (repsRL(e)) {
+    const step = warmupPlan(e)[i];
+    if (!step) return;
+    return toggleWarmupSide(id, i, !step.doneR ? 'R' : 'L');
+  }
+  const step = warmupPlan(e)[i],
     key = `warmup:${id}:${i}`;
   if (!step) return;
   setWarmup(e, i, !step.done);
+  const updatedPlan = warmupPlan(e);
   publishWorkout();
   render();
   if (!step.done) {
+    const nextAllow = warmupNextAllowance(e, updatedPlan, i);
     nativeRun('startRest', {
       key,
       label: e.name,
       kind: 'warmup',
       seconds: step.seconds,
-      allowance: warmupAllowance(e, step),
-      allowanceReps: warmupTotalReps(e, step),
+      allowance: nextAllow.seconds,
+      allowanceReps: nextAllow.reps,
     });
   } else nativeRun('undoRest', { key });
+}
+
+function toggleWarmupSide(id, i, side) {
+  const e = ex(id);
+  if (!e) return;
+  if (!repsRL(e)) return toggleWarmup(id, i);
+  const before = warmupPlan(e)[i];
+  if (!before) return;
+  const wasDone = side === 'R' ? before.doneR : before.doneL;
+  const nextDone = !wasDone;
+  const key = `warmup:${id}:${i}:${side}`;
+  setWarmupSide(e, i, side, nextDone);
+  const updatedPlan = warmupPlan(e);
+  const updatedStep = updatedPlan[i];
+  publishWorkout();
+  render();
+  if (nextDone) {
+    const restSeconds = updatedStep.done
+      ? updatedStep.seconds
+      : warmupStepRestSeconds(e, updatedStep, side);
+    const nextAllow = warmupNextAllowance(e, updatedPlan, i);
+    nativeRun('startRest', {
+      key,
+      label: e.name,
+      kind: 'warmup',
+      seconds: restSeconds,
+      allowance: nextAllow.seconds,
+      allowanceReps: nextAllow.reps,
+    });
+  } else {
+    nativeRun('undoRest', { key });
+  }
 }
 
 // ---- Exercise screen ----
 
 function warmupBlock(e) {
   const plan = warmupPlan(e),
-    part = bodyPart(e);
-  return `<div class="section">Warm-up <span class="tiny">· ${isFirstForPart(e) ? 'first' : 'another'} ${esc(part)} exercise today</span></div><div class="warmups">${plan
-    .map(
-      (s, i) =>
-        `<button class="warmup ${s.done ? 'done' : ''}" onclick="toggleWarmup('${e.id}',${i})" aria-label="${s.done ? 'Undo' : 'Complete'} warm-up ${i + 1}" aria-pressed="${s.done}"><span class="logged ${s.done ? 'yes' : ''}">${icon('check')}</span><span class="grow">${s.label}</span><span class="tiny">${s.seconds}s rest</span></button>`,
-    )
-    .join('')}</div>`;
+    part = bodyPart(e),
+    sided = repsRL(e);
+  const items = sided
+    ? plan
+        .map((s, i) => {
+          const restR = warmupStepRestSeconds(e, s, 'R');
+          const restL = s.seconds;
+          return `<button class="warmup ${s.doneR ? 'done' : ''}" onclick="toggleWarmupSide('${e.id}',${i},'R')" aria-label="${s.doneR ? 'Undo' : 'Complete'} warm-up ${i + 1} right" aria-pressed="${s.doneR}"><span class="logged ${s.doneR ? 'yes' : ''}">${icon('check')}</span><span class="grow">${s.label} · <b>Right</b></span><span class="tiny">${restR}s rest</span></button><button class="warmup ${s.doneL ? 'done' : ''}" onclick="toggleWarmupSide('${e.id}',${i},'L')" aria-label="${s.doneL ? 'Undo' : 'Complete'} warm-up ${i + 1} left" aria-pressed="${s.doneL}"><span class="logged ${s.doneL ? 'yes' : ''}">${icon('check')}</span><span class="grow">${s.label} · <b>Left</b></span><span class="tiny">${restL}s rest</span></button>`;
+        })
+        .join('')
+    : plan
+        .map(
+          (s, i) =>
+            `<button class="warmup ${s.done ? 'done' : ''}" onclick="toggleWarmup('${e.id}',${i})" aria-label="${s.done ? 'Undo' : 'Complete'} warm-up ${i + 1}" aria-pressed="${s.done}"><span class="logged ${s.done ? 'yes' : ''}">${icon('check')}</span><span class="grow">${s.label}</span><span class="tiny">${s.seconds}s rest</span></button>`,
+        )
+        .join('');
+  return `<div class="section">Warm-up <span class="tiny">· ${isFirstForPart(e) ? 'first' : 'another'} ${esc(part)} exercise today</span></div><div class="warmups">${items}</div>`;
 }
 
 function restSettingsBlock(e) {
-  return `<div class="detailrow"><div class="grow"><div class="tiny">Rest after each set (this phone only)</div><b>${clock(restTarget(e))}</b></div><button class="btn subtle small" onclick="changeRest('${e.id}',-1)" aria-label="Shorter rest">−15s</button><button class="btn subtle small" onclick="changeRest('${e.id}',1)" aria-label="Longer rest">+15s</button></div><div class="detailrow"><label class="grow" for="bodyPart"><span class="tiny">Body part for warm-ups (this phone only)</span></label><select class="select partselect" id="bodyPart" onchange="changePart('${e.id}',this.value)">${BODY_PARTS.map((p) => `<option ${p === bodyPart(e) ? 'selected' : ''}>${p}</option>`).join('')}</select></div>`;
+  const sided = repsRL(e);
+  const sidesRow = sided
+    ? `<div class="detailrow"><div class="grow"><div class="tiny">Rest between R and L (this phone only)</div><b>${clock(restSidesTarget(e))}</b></div><button class="btn subtle small" onclick="changeRestSides('${e.id}',-1)" aria-label="Shorter rest between sides">−15s</button><button class="btn subtle small" onclick="changeRestSides('${e.id}',1)" aria-label="Longer rest between sides">+15s</button></div>`
+    : '';
+  const setsLabel = sided ? 'Rest between sets (this phone only)' : 'Rest after each set (this phone only)';
+  return `${sidesRow}<div class="detailrow"><div class="grow"><div class="tiny">${setsLabel}</div><b>${clock(restTarget(e))}</b></div><button class="btn subtle small" onclick="changeRest('${e.id}',-1)" aria-label="Shorter rest">−15s</button><button class="btn subtle small" onclick="changeRest('${e.id}',1)" aria-label="Longer rest">+15s</button></div><div class="detailrow"><label class="grow" for="bodyPart"><span class="tiny">Body part for warm-ups (this phone only)</span></label><select class="select partselect" id="bodyPart" onchange="changePart('${e.id}',this.value)">${BODY_PARTS.map((p) => `<option ${p === bodyPart(e) ? 'selected' : ''}>${p}</option>`).join('')}</select></div>`;
 }
 
 function changeRest(id, direction) {
   const next = restTarget(ex(id)) + direction * REST_STEP;
   setExercisePref(id, { rest: Math.min(REST_MAX, Math.max(REST_MIN, next)) });
+  publishWorkout();
+  render();
+}
+
+function changeRestSides(id, direction) {
+  const next = restSidesTarget(ex(id)) + direction * REST_STEP;
+  setExercisePref(id, { restSides: Math.min(REST_MAX, Math.max(REST_MIN, next)) });
   publishWorkout();
   render();
 }
@@ -464,15 +615,92 @@ function changePart(id, part) {
   render();
 }
 
+function splitRLCheckmarks(html, e) {
+  const rows = sets(e.id);
+  for (let i = 0; i < rows.length; i++) {
+    const x = rows[i];
+    const side = setSideState(e, i, x);
+    const singleBtn = `<button aria-label="${x.logged ? 'Undo set' : 'Complete set'}" class="logged ${x.logged ? 'yes' : ''}" onclick="toggle('${e.id}',${i})">${icon('check')}</button>`;
+    const splitBtns = `<div class="rl-checks"><button aria-label="${side.r ? 'Undo' : 'Complete'} set ${i + 1} right" aria-pressed="${side.r}" class="logged rl-check ${side.r ? 'yes' : ''}" onclick="toggleSide('${e.id}',${i},'R')"><span class="rl-tag">R</span>${icon('check')}</button><button aria-label="${side.l ? 'Undo' : 'Complete'} set ${i + 1} left" aria-pressed="${side.l}" class="logged rl-check ${side.l ? 'yes' : ''}" onclick="toggleSide('${e.id}',${i},'L')"><span class="rl-tag">L</span>${icon('check')}</button></div>`;
+    if (html.includes(singleBtn)) {
+      html = html.replace(singleBtn, () => splitBtns);
+    } else {
+      console.error(`Native R/L button marker missing for set ${i}`);
+    }
+  }
+  return html;
+}
+
 const LOG_MARKER = '<div class="section">Log working sets',
   DETAILS_MARKER = '<div class="section">Exercise details</div><div class="list">';
 const webDetail = detail;
 detail = function () {
   const e = ex(selected);
-  const html = addBefore(webDetail(), LOG_MARKER, warmupBlock(e));
+  let html = addBefore(webDetail(), LOG_MARKER, warmupBlock(e));
+  if (repsRL(e)) html = splitRLCheckmarks(html, e);
   return html.includes(DETAILS_MARKER)
     ? html.replace(DETAILS_MARKER, () => DETAILS_MARKER + restSettingsBlock(e))
     : addBefore(html, DETAILS_MARKER, '');
+};
+
+// ---- Progression messages mirrored to Watch (dismiss on either clears both) ----
+
+const webCelebratePR = celebratePR;
+celebratePR = function (type, detail, name) {
+  webCelebratePR(type, detail, name);
+  const title = type === 'weight' ? 'NEW WEIGHT PR!' : 'NEW REP PR!';
+  const headline =
+    type === 'weight'
+      ? `${detail.weight} lb · ${detail.assisted ? '−' : '+'}${Math.round(Math.abs(detail.weight - detail.previous) * 10) / 10} lb${detail.assisted ? ' assistance' : ''}`
+      : `+${detail.gained} rep${detail.gained === 1 ? '' : 's'} at ${detail.weight} lb`;
+  const explanation =
+    type === 'weight'
+      ? 'You leveled up. Keep going!'
+      : `${detail.currentReps} vs ${detail.previousReps} reps across ${detail.compared} matching set${detail.compared === 1 ? '' : 's'}.`;
+  activeProgressionAlert = {
+    id: crypto.randomUUID(),
+    tone: 'positive',
+    title,
+    headline,
+    exercise: name,
+    detail: explanation,
+  };
+  if (typeof publishWorkout === 'function') publishWorkout();
+};
+
+const webShowRegression = showRegression;
+showRegression = function (detail, name) {
+  webShowRegression(detail, name);
+  const weight = detail.type === 'weight';
+  const title = weight
+    ? detail.assisted
+      ? 'ASSISTANCE WENT UP'
+      : 'WEIGHT WENT DOWN'
+    : 'REPS WENT DOWN';
+  const headline = weight
+    ? `${detail.newWeight} lb vs ${detail.oldWeight} lb last time`
+    : `${detail.currentReps} vs ${detail.previousReps} reps at ${detail.weight} lb`;
+  const explanation = weight
+    ? `${detail.assisted ? 'Up' : 'Down'} ${Math.round(Math.abs(detail.oldWeight - detail.newWeight) * 10) / 10} lb${detail.assisted ? ' of assistance' : ''} over ${detail.compared} matching sets.`
+    : `Down ${-detail.gained} rep${detail.gained === -1 ? '' : 's'} across ${detail.compared} matching sets.`;
+  activeProgressionAlert = {
+    id: crypto.randomUUID(),
+    tone: 'warning',
+    title,
+    headline,
+    exercise: name,
+    detail: explanation,
+  };
+  if (typeof publishWorkout === 'function') publishWorkout();
+};
+
+const webDismissPR = dismissPR;
+dismissPR = function () {
+  webDismissPR();
+  if (activeProgressionAlert) {
+    activeProgressionAlert = null;
+    if (typeof publishWorkout === 'function') publishWorkout();
+  }
 };
 
 // ---- Today, finishing, History ----
@@ -501,6 +729,7 @@ finish = function () {
   const finishNowMs = Date.now();
   webFinish();
   if (state.history.length === before) return; // nothing logged: not finished
+  clearSideProgress();
   const entry = state.history[0];
   const id = entry.id;
   const finishedAtMs = parseIsoMs(entry.date) ?? finishNowMs;
@@ -540,6 +769,10 @@ finish = function () {
   const syncTimer = applyFinalTimer(syncOverage, preNative.sessionStartedAt, preNative);
   if (syncTimer && page === 'history') render();
 
+  if (activeProgressionAlert) {
+    activeProgressionAlert = null;
+    webDismissPR();
+  }
   clearAppliedWatchStarts();
   finishingSession++;
   nativeRun('finishSession')
@@ -582,6 +815,123 @@ function injectHistoryTimerStats(html) {
   return html;
 }
 
+let historyChartPoints = [];
+
+function historyDurationTicks(maxMinutes) {
+  const hi = Math.max(10, maxMinutes);
+  const step = hi <= 20 ? 5 : hi <= 45 ? 10 : hi <= 90 ? 20 : 30;
+  const end = Math.ceil(hi / step) * step;
+  const ticks = [];
+  for (let v = 0; v <= end; v += step) ticks.push(v);
+  return ticks;
+}
+
+function historyTimerChart() {
+  const points = historyTimerSeries(state.history);
+  historyChartPoints = [];
+  if (!points.length) return '';
+  const valuesMin = [];
+  for (const p of points) {
+    if (p.sessionSeconds != null) valuesMin.push(p.sessionSeconds / 60);
+    if (p.overageSeconds != null) valuesMin.push(p.overageSeconds / 60);
+  }
+  const ticks = historyDurationTicks(Math.max(...valuesMin, 10));
+  const { w, h, left, right, top, bottom } = CHART;
+  const t0 = points[0].t,
+    t1 = points.at(-1).t,
+    y0 = ticks[0],
+    y1 = ticks.at(-1);
+  const x = (t, i) =>
+    points.length === 1
+      ? left + (w - left - right) / 2
+      : t1 === t0
+        ? left + (i / (points.length - 1)) * (w - left - right)
+        : left + ((t - t0) / (t1 - t0)) * (w - left - right);
+  const y = (min) => top + (1 - (min - y0) / (y1 - y0)) * (h - top - bottom);
+
+  historyChartPoints = points.map((p, i) => ({
+    ...p,
+    x: x(p.t, i),
+    ySession: p.sessionSeconds != null ? y(p.sessionSeconds / 60) : null,
+    yOver: p.overageSeconds != null ? y(p.overageSeconds / 60) : null,
+  }));
+
+  const buildSeries = (key, color) => {
+    let path = '';
+    let drawing = false;
+    const dots = [];
+    for (const p of historyChartPoints) {
+      const py = p[key];
+      if (py == null) {
+        drawing = false; // gap for sessions missing this metric; never plot as zero
+        continue;
+      }
+      path += `${drawing ? 'L' : 'M'}${p.x.toFixed(1)},${py.toFixed(1)}`;
+      drawing = true;
+      dots.push(`<circle cx="${p.x.toFixed(1)}" cy="${py.toFixed(1)}" r="4" fill="${color}"/>`);
+    }
+    return `${path && dots.length > 1 ? `<path d="${path}" stroke="${color}"/>` : ''}${dots.join('')}`;
+  };
+
+  const grid = ticks
+    .map(
+      (v) =>
+        `<line x1="${left}" x2="${w - right}" y1="${y(v)}" y2="${y(v)}" class="grid"/><text x="${left - 6}" y="${y(v) + 3.5}" text-anchor="end">${v}m</text>`,
+    )
+    .join('');
+  const fmtDay = (t) =>
+    new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const axis =
+    points.length === 1
+      ? `<text x="${historyChartPoints[0].x.toFixed(1)}" y="${h - 6}" text-anchor="middle">${esc(fmtDay(t0))}</text>`
+      : `<text x="${left}" y="${h - 6}">${esc(fmtDay(t0))}</text><text x="${w - right}" y="${h - 6}" text-anchor="end">${esc(fmtDay(t1))}</text>`;
+
+  const effPoints = points.filter((p) => p.efficiencyPct != null);
+  const latestEff = effPoints.at(-1);
+  const avgEff = effPoints.length
+    ? Math.round((effPoints.reduce((sum, p) => sum + p.efficiencyPct, 0) / effPoints.length) * 10) / 10
+    : null;
+  const effSummary = effPoints.length
+    ? `<div class="history-chart-meta"><span class="tiny">Overtime % = overtime ÷ session time</span><span class="eff-pill">Latest ${esc(formatEfficiencyPct(latestEff.efficiencyPct))}${effPoints.length > 1 ? ` · Avg ${esc(formatEfficiencyPct(avgEff))}` : ''}</span></div>`
+    : `<div class="history-chart-meta"><span class="tiny">Overtime % = overtime ÷ session time (needs both totals)</span></div>`;
+
+  return `<div class="section">Session time &amp; overtime <span class="tiny">· ${points.length} timed ${points.length === 1 ? 'session' : 'sessions'}</span></div><div class="card chartcard history-timer-chart"><div class="chartlegend"><span><i style="background:#338ced"></i>Session time</span><span><i style="background:#ff6b70"></i>Overtime</span></div><div class="chartwrap"><svg class="chart history-chart" viewBox="0 0 ${w} ${h}" role="img" aria-label="Session time and overtime across ${points.length} sessions" onpointermove="historyChartHover(event)" onpointerdown="historyChartHover(event)" onpointerleave="historyChartHover(null)">${grid}${axis}${buildSeries('ySession', '#338ced')}${buildSeries('yOver', '#ff6b70')}<line class="cursor" x1="0" x2="0" y1="${top}" y2="${h - bottom}" visibility="hidden"/></svg><div class="charttip" id="historyChartTip" hidden></div></div>${effSummary}</div>`;
+}
+
+function historyChartTipText(p) {
+  const day = new Date(p.t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  const parts = [];
+  if (p.sessionSeconds != null) parts.push('Session ' + clock(p.sessionSeconds));
+  if (p.overageSeconds != null) parts.push('Over ' + clock(p.overageSeconds));
+  if (p.efficiencyPct != null) parts.push(formatEfficiencyPct(p.efficiencyPct) + ' overtime');
+  parts.push(day);
+  return parts.join(' · ');
+}
+
+function historyChartHover(event) {
+  const tip = $('historyChartTip'),
+    svg = event?.currentTarget,
+    cursor = document.querySelector('svg.history-chart .cursor');
+  if (!tip || !cursor) return;
+  if (!event || !svg?.getBoundingClientRect) {
+    tip.hidden = true;
+    cursor.setAttribute('visibility', 'hidden');
+    return;
+  }
+  const box = svg.getBoundingClientRect();
+  const targetX = ((event.clientX - box.left) / box.width) * CHART.w;
+  let best = null;
+  for (const p of historyChartPoints)
+    if (!best || Math.abs(p.x - targetX) < Math.abs(best.x - targetX)) best = p;
+  if (!best) return;
+  cursor.setAttribute('x1', best.x);
+  cursor.setAttribute('x2', best.x);
+  cursor.setAttribute('visibility', 'visible');
+  tip.textContent = historyChartTipText(best);
+  tip.style.left = `${Math.min(Math.max((best.x / CHART.w) * 100, 18), 82)}%`;
+  tip.hidden = false;
+}
+
 const webHistoryView = historyView;
 historyView = function () {
   const latest = state.history[0];
@@ -596,7 +946,9 @@ historyView = function () {
   return (
     (latestOverage != null
       ? `<div class="card overtimecard"><div class="tiny">Rest overtime in your latest workout</div><strong>${clock(latestOverage)}</strong></div>`
-      : '') + injectHistoryTimerStats(webHistoryView())
+      : '') +
+    historyTimerChart() +
+    injectHistoryTimerStats(webHistoryView())
   );
 };
 
@@ -645,7 +997,7 @@ settings = function () {
   return (
     `<div class="section">Server</div><div class="card"><label class="fieldlabel" for="serverUrl">Lift Log address</label><input class="field" id="serverUrl" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://" value="${esc(nativeServer)}"><button class="btn subtle full savebtn" onclick="saveServer()">Save address</button><p class="tiny">The same address you open the web app at. Kept in this phone’s Keychain.</p></div>` +
     webSettings() +
-    `<div class="section">Rest timer</div><div class="card"><label class="checkopt"><input type="checkbox" id="hapticsOn" ${native.haptics ? 'checked' : ''} onchange="nativeRun('setHaptics',{on:this.checked})"> <span><b>Haptics</b><small>On logging, at zero, and each overtime minute while the app is open</small></span></label>${allowanceSettingsHtml()}<div class="line"></div><div class="fieldlabel">Test the timer</div><div class="actions">${[
+    `<div class="section">Rest timer</div><div class="card"><label class="checkopt"><input type="checkbox" id="hapticsOn" ${native.haptics ? 'checked' : ''} onchange="nativeRun('setHaptics',{on:this.checked})"> <span><b>Haptics</b><small>On logging, at target zero, overtime start, and every 30s in overtime</small></span></label>${allowanceSettingsHtml()}<div class="line"></div><div class="fieldlabel">Test the timer</div><div class="actions">${[
       [10, '10s'],
       [60, '60s'],
       [120, '2 min'],
@@ -706,6 +1058,7 @@ pull = async function (automatic = false) {
     if (sessionReplaced) {
       await resetNativeSessionForNewCloudSession();
     }
+    reconcileSideProgress();
   } finally {
     pullingCloud = Math.max(0, pullingCloud - 1);
   }
@@ -719,4 +1072,7 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(tickRestBar, 250);
 drawRestBar();
-setTimeout(reconcileSessionTimer, 0);
+setTimeout(() => {
+  reconcileSideProgress();
+  reconcileSessionTimer();
+}, 0);

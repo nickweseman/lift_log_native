@@ -22,6 +22,7 @@ struct RestFace {
     let banked: TimeInterval
     let next: NextSet?
     let exerciseName: String?
+    let setProgress: SetProgress?
     let phase: RestPhase
 
     init(_ state: RestActivityAttributes.ContentState, isStale: Bool) {
@@ -29,6 +30,7 @@ struct RestFace {
         banked = state.banked
         next = state.next
         exerciseName = state.exerciseName
+        setProgress = state.setProgress
         if let timer = state.timer {
             let computed = timer.phase(at: .now)
             if timer.pausedAt != nil {
@@ -73,6 +75,12 @@ struct RestFace {
         if let name = next?.name, !name.isEmpty { return name }
         if let label = timer?.label, !label.isEmpty { return label }
         return "Lift Log"
+    }
+
+    /// Compact Dynamic Island name: strips the " · Machine" suffix so the exercise stays identifiable beside set dots.
+    var compactDisplayName: String {
+        let stripped = ExerciseHeading(displayName).exercise
+        return stripped.isEmpty ? displayName : stripped
     }
 
     /// iPhone Lock Screen and Dynamic Island timer text (exact `m:ss` / `+m:ss`).
@@ -214,24 +222,66 @@ struct RestFace {
         }
     }
 
-    private var pausedWorkingOvertime: TimeInterval {
-        guard let timer, timer.kind == .working, let pausedAt = timer.pausedAt else { return 0 }
+    private var pausedCountedOvertime: TimeInterval {
+        guard let timer, timer.kind.countsOvertime, let pausedAt = timer.pausedAt else { return 0 }
         return timer.overtime(at: pausedAt)
     }
 
-    /// Session overtime, small. Counts up only once past target + allowance for working sets.
+    /// Session overtime, small. Counts up once past target + allowance for working and warm-up intervals (not timer tests).
     var total: some View {
         HStack(spacing: 4) {
             Text("Session overtime")
-            if let timer, phase == .overtime, timer.kind == .working, !isPaused {
+            if let timer, phase == .overtime, timer.kind.countsOvertime, !isPaused {
                 Text(timer.overtimeStartsAt.addingTimeInterval(-banked), style: .timer).frame(maxWidth: 60, alignment: .leading)
             } else {
-                Text(clockText(banked + pausedWorkingOvertime))
+                Text(clockText(banked + pausedCountedOvertime))
             }
         }
         .font(.caption)
         .monospacedDigit()
         .foregroundStyle(.secondary)
+    }
+}
+
+/// Set-progress dots for the compact Dynamic Island leading slot ("Rear delt ●●○").
+/// Filled = completed sets; brighter/half-filled ring = current set; hollow = remaining sets.
+struct SetProgressDots: View {
+    let progress: SetProgress
+    let tint: Color
+
+    var body: some View {
+        if progress.showsCompactDots {
+            HStack(spacing: 2) {
+                ForEach(Array(progress.dotStates.enumerated()), id: \.offset) { _, state in
+                    switch state {
+                    case .done:
+                        Circle()
+                            .fill(tint)
+                            .frame(width: 4.5, height: 4.5)
+                    case .currentPartial:
+                        Circle()
+                            .fill(tint.opacity(0.45))
+                            .overlay(Circle().stroke(tint, lineWidth: 1))
+                            .frame(width: 4.5, height: 4.5)
+                    case .current:
+                        Circle()
+                            .stroke(Color.white.opacity(0.85), lineWidth: 1)
+                            .frame(width: 4.5, height: 4.5)
+                    case .remaining:
+                        Circle()
+                            .stroke(Color.white.opacity(0.35), lineWidth: 0.9)
+                            .frame(width: 4.5, height: 4.5)
+                    }
+                }
+            }
+            .accessibilityLabel("\(progress.completed) of \(progress.total) sets done")
+        } else if progress.total > 0 {
+            Text("\(progress.completed)/\(progress.total)")
+                .font(.system(size: 10, weight: .semibold))
+                .monospacedDigit()
+                .foregroundStyle(tint)
+                .lineLimit(1)
+        }
     }
 }
 

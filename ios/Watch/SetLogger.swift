@@ -8,24 +8,24 @@ struct SetLogger: View {
     let pick: () -> Void
 
     @State private var reps = 0
-    @State private var repsL = 0
-    @State private var editingLeft = false
     @State private var repsEdited = false
     @State private var crown = 0.0
     @State private var skipWarmups = false
     @FocusState private var focused: Bool
 
-    /// When this changes, the counters start over from the planned reps.
+    /// When this changes, the counter starts over from the planned reps for that set/side.
     private struct Target: Equatable {
-        var exercise: String, set: Int, reps: Int, repsL: Int?
+        var exercise: String, set: Int, side: Side?, reps: Int
     }
 
     var body: some View {
         let next = exercise.next
-        let warmupIndex = exercise.loggedCount == 0 && !skipWarmups ? exercise.nextWarmupIndex : nil
+        let activeSide = next.row.nextSide
+        let plannedReps = activeSide == .left ? (next.row.repsL ?? next.row.reps) : next.row.reps
+        let warmupTarget = (exercise.loggedCount == 0 && !exercise.hasPartialSides && !skipWarmups) ? exercise.nextWarmupTarget : nil
         // Previous-set proxy is the default displayed allowance; only override after the user edits reps here.
-        let liveAllowance: TimeInterval? = (warmupIndex == nil && repsEdited)
-            ? phone.state.allowance.seconds(forReps: reps, repsL: next.row.repsL == nil ? nil : repsL)
+        let liveAllowance: TimeInterval? = (warmupTarget == nil && repsEdited)
+            ? phone.state.allowance.seconds(forReps: reps)
             : nil
         VStack(spacing: 3) {
             Button(action: pick) {
@@ -34,17 +34,18 @@ struct SetLogger: View {
             .buttonStyle(.plain)
             .accessibilityHint("Choose another exercise")
             RestLine(exerciseID: exercise.id, liveAllowance: liveAllowance)
-            if let warmupIndex {
-                warmupBody(index: warmupIndex, step: exercise.warmups[warmupIndex])
+            if let warmupTarget {
+                warmupBody(index: warmupTarget.index, side: warmupTarget.side, step: exercise.warmups[warmupTarget.index])
             } else {
+                let setTitle = "Set \(next.index + 1)\(activeSide.map { " \($0.rawValue)" } ?? "")"
                 HStack(spacing: 6) {
-                    Text(["Set \(next.index + 1)", next.row.weight].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text([setTitle, next.row.weight].filter { !$0.isEmpty }.joined(separator: " · "))
                         .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.7)
                     HeartRateLabel()
                 }
                 HStack(spacing: 4) {
                     step("minus", -1)
-                    counters(sided: next.row.repsL != nil).frame(maxWidth: .infinity)
+                    counter(side: activeSide).frame(maxWidth: .infinity)
                     step("plus", 1)
                 }
                 HStack(spacing: 6) {
@@ -53,10 +54,21 @@ struct SetLogger: View {
                             .frame(width: 46)
                             .accessibilityLabel("Undo last set")
                     }
-                    Button { phone.log(exercise, set: next.index, reps: reps, repsL: next.row.repsL == nil ? nil : repsL) } label: {
-                        Label("Log", systemImage: "checkmark").frame(maxWidth: .infinity)
+                    Button {
+                        if let activeSide {
+                            phone.log(exercise, set: next.index,
+                                      reps: activeSide == .right ? reps : nil,
+                                      repsL: activeSide == .left ? reps : nil,
+                                      side: activeSide)
+                        } else {
+                            phone.log(exercise, set: next.index, reps: reps, repsL: nil)
+                        }
+                    } label: {
+                        Label(activeSide.map { "Log \($0.rawValue)" } ?? "Log", systemImage: "checkmark")
+                            .frame(maxWidth: .infinity)
                     }
                     .tint(.green)
+                    .accessibilityLabel(activeSide.map { "Log \($0.label) side" } ?? "Log set")
                 }
                 .controlSize(.small)
             }
@@ -71,62 +83,68 @@ struct SetLogger: View {
         .onAppear { focused = true }
         .onChange(of: crown) {
             let nextValue = Int(crown.rounded())
-            if nextValue != value {
+            if nextValue != reps {
                 set(nextValue)
                 repsEdited = true
             }
         }
         .onChange(of: exercise.id) { skipWarmups = false }
-        .onChange(of: Target(exercise: exercise.id, set: next.index, reps: next.row.reps, repsL: next.row.repsL), initial: true) { _, target in
+        .onChange(of: Target(exercise: exercise.id, set: next.index, side: activeSide, reps: plannedReps), initial: true) { _, target in
             reps = max(1, target.reps)
-            repsL = max(1, target.repsL ?? target.reps)
-            editingLeft = false
             repsEdited = false
             crown = Double(reps)
         }
     }
 
-    @ViewBuilder private func warmupBody(index: Int, step: Workout.WarmupStep) -> some View {
+    @ViewBuilder private func warmupBody(index: Int, side: Side?, step: Workout.WarmupStep) -> some View {
+        let sided = exercise.isSided
         HStack(spacing: 6) {
             ForEach(exercise.warmups.indices, id: \.self) { i in
-                let done = exercise.warmups[i].done
+                let w = exercise.warmups[i]
+                let done = w.isComplete(sided: sided)
+                let partial = sided && !done && (w.isRDone(sided: true) || w.isLDone(sided: true))
                 ZStack {
                     RoundedRectangle(cornerRadius: 6)
-                        .fill(done ? Color.green : (i == index ? Color.green.opacity(0.25) : Color.gray.opacity(0.2)))
+                        .fill(done ? Color.green : (partial ? Color.green.opacity(0.45) : (i == index ? Color.green.opacity(0.25) : Color.gray.opacity(0.2))))
                         .overlay(
                             RoundedRectangle(cornerRadius: 6)
                                 .stroke(i == index ? Color.green : Color.clear, lineWidth: 1.5)
                         )
                     if done {
                         Image(systemName: "checkmark").font(.caption2.weight(.bold)).foregroundStyle(.black)
+                    } else if partial {
+                        Text("R").font(.caption2.weight(.bold)).foregroundStyle(.white)
                     } else {
                         Text("\(i + 1)").font(.caption2.weight(.bold))
                             .foregroundStyle(i == index ? Color.green : Color.secondary)
                     }
                 }
                 .frame(width: 24, height: 22)
-                .accessibilityLabel("Warm-up \(i + 1), \(done ? "done" : "pending")")
+                .accessibilityLabel("Warm-up \(i + 1), \(done ? "done" : (partial ? "right done" : "pending"))")
             }
         }
         HStack(spacing: 6) {
-            Text(step.label)
+            Text(side.map { "\(step.label) · \($0.rawValue)" } ?? step.label)
                 .font(.footnote).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.75)
             HeartRateLabel()
         }
+        let restSecs = (sided && side == .right) ? min(step.seconds, exercise.effectiveRestSidesSeconds) : step.seconds
+        let wuLabel = side.map { "WU \(index + 1)/\(exercise.warmups.count) \($0.rawValue) · \(Int(restSecs))s" }
+            ?? "WU \(index + 1)/\(exercise.warmups.count) · \(Int(restSecs))s"
         HStack(spacing: 4) {
-            if index > 0 {
-                Button { phone.undoWarmup(exercise, step: index - 1) } label: {
+            if let lastDone = exercise.lastCompletedWarmupTarget {
+                Button { phone.undoWarmup(exercise, step: lastDone.index, side: lastDone.side) } label: {
                     Image(systemName: "arrow.uturn.backward")
                 }
                 .frame(width: 36)
-                .accessibilityLabel("Undo warm-up \(index)")
+                .accessibilityLabel("Undo warm-up \(lastDone.index + 1)\(lastDone.side.map { " \($0.label)" } ?? "")")
             }
-            Button { phone.warmup(exercise, step: index) } label: {
-                Label("WU \(index + 1)/\(exercise.warmups.count) · \(Int(step.seconds))s", systemImage: "checkmark")
+            Button { phone.warmup(exercise, step: index, side: side) } label: {
+                Label(wuLabel, systemImage: "checkmark")
                     .frame(maxWidth: .infinity)
             }
             .tint(.green)
-            .accessibilityLabel("Complete warm-up \(index + 1)")
+            .accessibilityLabel("Complete warm-up \(index + 1)\(side.map { " \($0.label)" } ?? "")")
             Button { skipWarmups = true } label: {
                 Text("Set 1").font(.caption2)
             }
@@ -136,20 +154,17 @@ struct SetLogger: View {
         .controlSize(.small)
     }
 
-    private var value: Int { editingLeft ? repsL : reps }
-
     private func set(_ value: Int) {
-        let value = min(100, max(1, value))
-        if editingLeft { repsL = value } else { reps = value }
+        reps = min(100, max(1, value))
     }
 
     private func step(_ symbol: String, _ change: Int) -> some View {
         Button {
-            let before = value
-            set(value + change)
-            if value != before {
+            let before = reps
+            set(reps + change)
+            if reps != before {
                 repsEdited = true
-                crown = Double(value)
+                crown = Double(reps)
             }
         } label: {
             Image(systemName: symbol).font(.title3.weight(.bold)).frame(width: 46, height: 40)
@@ -160,37 +175,14 @@ struct SetLogger: View {
         .accessibilityLabel(change > 0 ? "More reps" : "Fewer reps")
     }
 
-    @ViewBuilder private func counters(sided: Bool) -> some View {
-        if sided {
-            HStack(spacing: 4) {
-                side("R", reps, left: false)
-                side("L", repsL, left: true)
-            }
-        } else {
-            VStack(spacing: -4) {
-                Text("\(reps)").font(.system(size: 32, weight: .bold)).monospacedDigit()
-                Text("reps").font(.caption2).foregroundStyle(.secondary)
-            }
+    private func counter(side: Side?) -> some View {
+        VStack(spacing: -4) {
+            Text("\(reps)").font(.system(size: 32, weight: .bold)).monospacedDigit()
+            Text(side.map { "\($0.label) reps" } ?? "reps")
+                .font(.caption2)
+                .foregroundStyle(side == nil ? Color.secondary : Color.green)
         }
-    }
-
-    private func side(_ name: String, _ count: Int, left: Bool) -> some View {
-        Button {
-            editingLeft = left
-            crown = Double(count)
-        } label: {
-            VStack(spacing: -3) {
-                Text("\(count)").font(.system(size: 24, weight: .bold)).monospacedDigit()
-                Text(name).font(.caption2)
-            }
-            .frame(maxWidth: .infinity)
-            .foregroundStyle(editingLeft == left ? .primary : .secondary)
-            .overlay(alignment: .bottom) {
-                Capsule().fill(editingLeft == left ? .green : .clear).frame(width: 18, height: 2).offset(y: 2)
-            }
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(left ? "Left reps, \(count)" : "Right reps, \(count)")
+        .accessibilityLabel(side.map { "\($0.label) reps, \(reps)" } ?? "\(reps) reps")
     }
 }
 
@@ -279,7 +271,7 @@ struct RestLine: View {
         let phase = timer.phase(at: now)
         let tone = color(for: phase)
         let restText = clockString(for: timer, phase: phase, at: now)
-        let overSeconds = rest.banked + (timer.kind == .working ? timer.overtime(at: now) : 0)
+        let overSeconds = rest.banked + (timer.kind.countsOvertime ? timer.overtime(at: now) : 0)
         let sessionSeconds = rest.sessionElapsed(at: now) ?? 0
         return HStack(alignment: .center, spacing: 4) {
             Text(restText)

@@ -33,7 +33,11 @@ final class RestNotifier: NSObject {
         content.title = timer.label
         content.body = "Rest is over." + (next.map { " Next: \($0.name == timer.label ? "" : $0.name + " · ")\($0.title) × \($0.repsText)" } ?? "")
         content.categoryIdentifier = next == nil ? Self.withoutLog : Self.withLog
-        content.userInfo = next.map { ["exercise": $0.exercise, "set": $0.set] } ?? [:]
+        content.userInfo = next.map {
+            var info: [String: Any] = ["exercise": $0.exercise, "set": $0.set]
+            if let side = $0.side { info["side"] = side.rawValue }
+            return info
+        } ?? [:]
         content.sound = Settings.haptics ? UNNotificationSound(named: UNNotificationSoundName("silence.wav")) : nil
         let request = UNNotificationRequest(identifier: Self.id, content: content,
                                             trigger: UNTimeIntervalNotificationTrigger(timeInterval: wait, repeats: false))
@@ -61,8 +65,9 @@ extension RestNotifier: UNUserNotificationCenterDelegate {
     nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
         let info = response.notification.request.content.userInfo
         let action = response.actionIdentifier, exercise = info["exercise"] as? String, set = info["set"] as? Int
+        let side = (info["side"] as? String).flatMap(Side.init(rawValue:))
         await MainActor.run {
-            if action == Self.log, let exercise, let set { RestCommands.log(exercise, set) }
+            if action == Self.log, let exercise, let set { RestCommands.log(exercise, set, side) }
             if action == Self.extend { RestCommands.extend() }
         }
         await RestCommands.settle()

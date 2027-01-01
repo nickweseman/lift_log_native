@@ -51,10 +51,16 @@ test('a whole workout from the Watch: every set, one past the planned rows, righ
   data.exercises[2].repsRL = true;
   const app = await loadApp({ data });
   for (let i = 0; i < 4; i++) await watch(app, log('a' + i, 't1', i, 10 - i));
-  await watch(app, { id: 'p', kind: 'pick', exercise: 't3', at: 1 }, log('b0', 't3', 0, 12, { repsL: 11 }));
+  await watch(
+    app,
+    { id: 'p', kind: 'pick', exercise: 't3', at: 1 },
+    log('b0r', 't3', 0, 12, { side: 'R' }),
+    log('b0l', 't3', 0, undefined, { side: 'L', repsL: 11 }),
+  );
   await app.upload();
   assert.deepEqual(loggedReps(app, 't1'), [10, 9, 8, 7]);
   assert.deepEqual([app.cloud().session.sets.t3[0].reps, app.cloud().session.sets.t3[0].repsL], [12, 11]);
+  assert.equal(app.cloud().session.sets.t3[0].logged, true);
   assert.equal(seen(app).current, 't3');
   app.run('finish()');
   await app.upload();
@@ -396,4 +402,181 @@ test('after a PWA finish, Watch warm-ups applied before the first set keep the f
   assert.equal(saved2.timer.finishedAt, '2026-12-31T18:30:00Z');
   assert.equal(saved2.timer.sessionSeconds, 2100);
   assert.equal(saved2.timer.overageSeconds, 0);
+});
+
+test('A6: R/L side logging syncs bidirectionally between Watch and phone without diverging', async () => {
+  const data = sampleState();
+  data.exercises[2].repsRL = true; // t3 unilateral
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+  app.run("openEx('t3'); changeRestSides('t3', -4)"); // 60s R<->L, 120s between sets
+  await settle();
+  const t3Watch = () => seen(app).exercises.find((e) => e.id === 't3');
+  assert.equal(t3Watch().restSidesSeconds, 60);
+  assert.equal(t3Watch().restSeconds, 120);
+
+  // 1. Watch logs Warm-up 1 R -> phone sees doneR=true, doneL=false and publishes back to Watch
+  await watch(app, { id: 'wu-r', kind: 'warmup', exercise: 't3', set: 0, side: 'R', at: Date.parse('2027-01-01T15:00:00Z'), restSeconds: 30, allowanceSeconds: 50 });
+  assert.equal(t3Watch().warmups[0].doneR, true);
+  assert.equal(t3Watch().warmups[0].doneL, false);
+
+  // 2. Phone logs Warm-up 1 L -> Watch receives doneR=true, doneL=true, done=true
+  app.run("toggleWarmupSide('t3', 0, 'L')");
+  await settle();
+  assert.equal(t3Watch().warmups[0].doneR, true);
+  assert.equal(t3Watch().warmups[0].doneL, true);
+  assert.equal(t3Watch().warmups[0].done, true);
+
+  // 3. Watch logs Set 1 R (9 reps) -> phone marks loggedR=true, loggedL=false, row.logged=false, timer advances to set:t3:0:R
+  const tSet1R = Date.parse('2027-01-01T15:02:00Z');
+  await watch(app, log('s1-r', 't3', 0, 9, { side: 'R', at: tSet1R, restSeconds: 60, allowanceSeconds: 42 }));
+  assert.equal(t3Watch().sets[0].loggedR, true);
+  assert.equal(t3Watch().sets[0].loggedL, false);
+  assert.equal(t3Watch().sets[0].logged, false);
+  assert.equal(t3Watch().sets[0].reps, 9);
+  assert.equal(app.json('native.timer.key'), 'set:t3:0:R');
+
+  // 4. Phone logs Set 1 L -> completes Set 1 (logged=true), starts between-sets 120s rest, and publishes to Watch!
+  app.run("setNow('2027-01-01T15:03:00.000Z'); toggleSide('t3', 0, 'L')");
+  await settle();
+  await app.upload();
+  assert.equal(t3Watch().sets[0].loggedR, true);
+  assert.equal(t3Watch().sets[0].loggedL, true);
+  assert.equal(t3Watch().sets[0].logged, true);
+  assert.equal(app.cloud().session.sets.t3[0].logged, true);
+  assert.equal(app.json('native.timer.key'), 'set:t3:0:L');
+
+  // 5. Phone logs Set 2 R -> Watch receives loggedR=true, loggedL=false; Watch logs Set 2 L -> both advance cleanly!
+  app.run("toggleSide('t3', 1, 'R')");
+  await settle();
+  assert.equal(t3Watch().sets[1].loggedR, true);
+  assert.equal(t3Watch().sets[1].loggedL, false);
+  assert.equal(app.json('native.timer.key'), 'set:t3:1:R');
+
+  const tSet2L = Date.parse('2027-01-01T15:05:00Z');
+  await watch(app, log('s2-l', 't3', 1, undefined, { side: 'L', repsL: 10, at: tSet2L, restSeconds: 120, allowanceSeconds: 50 }));
+  await app.upload();
+  assert.equal(t3Watch().sets[1].loggedR, true);
+  assert.equal(t3Watch().sets[1].loggedL, true);
+  assert.equal(t3Watch().sets[1].logged, true);
+  assert.equal(app.cloud().session.sets.t3[1].repsL, 10);
+  assert.equal(app.json('native.timer.key'), 'set:t3:1:L');
+});
+
+test('A6 regression: Watch undo of one side on an R/L set logged without a local side record preserves the other side', async () => {
+  const data = sampleState();
+  data.exercises[2].repsRL = true;
+  // Set 1 already logged in the PWA (no liftlog-native:sides entry on this phone)
+  data.session.sets.t3 = [
+    { weight: 50, reps: 10, repsL: 10, logged: true },
+    { weight: 50, reps: 10, repsL: 10, logged: false },
+    { weight: 50, reps: 10, repsL: 10, logged: false },
+  ];
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+  const t3Watch = () => seen(app).exercises.find((e) => e.id === 't3');
+  assert.deepEqual(
+    [t3Watch().sets[0].loggedR, t3Watch().sets[0].loggedL, t3Watch().sets[0].logged],
+    [true, true, true],
+  );
+
+  // Watch undoes R on set 1 -> matches Swift Workout.apply(.undo): R becomes false, L stays true, logged becomes false
+  await watch(app, { id: 'u-r-pwa', kind: 'undo', exercise: 't3', set: 0, side: 'R', at: 2 });
+  await app.upload();
+  assert.equal(app.cloud().session.sets.t3[0].logged, false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: false, l: true });
+  assert.deepEqual(
+    [t3Watch().sets[0].loggedR, t3Watch().sets[0].loggedL, t3Watch().sets[0].logged],
+    [false, true, false],
+  );
+
+  // Re-logging R from Watch completes set 1 again cleanly
+  await watch(app, log('relog-r', 't3', 0, 10, { side: 'R', at: 3 }));
+  await app.upload();
+  assert.equal(app.cloud().session.sets.t3[0].logged, true);
+  assert.deepEqual(
+    [t3Watch().sets[0].loggedR, t3Watch().sets[0].loggedL, t3Watch().sets[0].logged],
+    [true, true, true],
+  );
+});
+
+test('A8: Progression messages (weight/reps up and down) mirror to Watch and dismiss bidirectionally', async () => {
+  const data = sampleState();
+  data.history = [
+    {
+      id: 'bench-1',
+      date: '2026-12-28T15:00:00Z',
+      category: 'Back',
+      sets: {
+        t1: [
+          { weight: 50, reps: 8, logged: true },
+          { weight: 50, reps: 8, logged: true },
+          { weight: 50, reps: 8, logged: true },
+        ],
+        t2: [
+          { weight: 50, reps: 8, logged: true },
+          { weight: 50, reps: 8, logged: true },
+          { weight: 50, reps: 8, logged: true },
+        ],
+      },
+      notes: {},
+      orders: {},
+    },
+  ];
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+
+  // 1. Weight PR on phone -> appears in #celebration AND publishes workout.alert to Watch; dismiss on Watch clears phone!
+  app.run("openEx('t1'); change('t1', 0, 'weight', 5); toggle('t1', 0)");
+  await settle();
+  assert.match(app.html('celebration'), /NEW WEIGHT PR!/);
+  const weightAlert = seen(app).alert;
+  assert.equal(weightAlert?.tone, 'positive');
+  assert.equal(weightAlert?.title, 'NEW WEIGHT PR!');
+  assert.match(weightAlert?.headline || '', /55 lb/);
+
+  // Stale dismissAlert for another id does NOT clear current alert
+  await watch(app, { id: 'd-stale', kind: 'dismissAlert', alertId: 'wrong-id', at: 1 });
+  assert.match(app.html('celebration'), /NEW WEIGHT PR!/);
+  assert.equal(seen(app).alert?.id, weightAlert.id);
+
+  // Matching dismissAlert from Watch clears BOTH phone overlay and Watch workout.alert!
+  await watch(app, { id: 'd-1', kind: 'dismissAlert', alertId: weightAlert.id, at: 2 });
+  assert.equal(app.html('celebration'), '');
+  assert.equal(seen(app).alert, undefined);
+
+  // 2. Rep PR logged from Watch -> triggers on phone AND publishes alert back to Watch; dismiss on phone clears Watch!
+  await watch(app, log('rep-pr', 't2', 0, 10, { at: 3 }));
+  assert.match(app.html('celebration'), /NEW REP PR!/);
+  const repAlert = seen(app).alert;
+  assert.equal(repAlert?.tone, 'positive');
+  assert.equal(repAlert?.title, 'NEW REP PR!');
+  app.run('dismissPR()');
+  await settle();
+  assert.equal(app.html('celebration'), '');
+  assert.equal(seen(app).alert, undefined);
+
+  // 3. Reps went down regression -> publishes warning alert to Watch and clears on Watch dismiss!
+  const appDown = await loadApp({ data, now: '2027-01-01T16:00:00.000Z' });
+  await watch(
+    appDown,
+    log('r1', 't2', 0, 7, { at: 1 }),
+    log('r2', 't2', 1, 7, { at: 2 }),
+    log('r3', 't2', 2, 7, { at: 3 }),
+  );
+  assert.match(appDown.html('celebration'), /REPS WENT DOWN/);
+  const downAlert = seen(appDown).alert;
+  assert.equal(downAlert?.tone, 'warning');
+  assert.equal(downAlert?.title, 'REPS WENT DOWN');
+  await watch(appDown, { id: 'd-down', kind: 'dismissAlert', alertId: downAlert.id, at: 4 });
+  assert.equal(appDown.html('celebration'), '');
+  assert.equal(seen(appDown).alert, undefined);
+
+  // 4. Weight went down regression -> publishes warning alert to Watch and clears on phone dismiss!
+  appDown.run("openEx('t1'); change('t1', 0, 'weight', -5); change('t1', 1, 'weight', -5); change('t1', 2, 'weight', -5); toggle('t1', 0); toggle('t1', 1); toggle('t1', 2)");
+  await settle();
+  assert.match(appDown.html('celebration'), /WEIGHT WENT DOWN/);
+  assert.equal(seen(appDown).alert?.tone, 'warning');
+  assert.equal(seen(appDown).alert?.title, 'WEIGHT WENT DOWN');
+  appDown.run('dismissPR()');
+  await settle();
+  assert.equal(appDown.html('celebration'), '');
+  assert.equal(seen(appDown).alert, undefined);
 });
