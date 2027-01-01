@@ -1259,6 +1259,128 @@ test('A3: R/L split exercises have per-side checkmarks, separate R<->L and betwe
   assert.ok(!cloudText.includes('loggedR'));
 });
 
+test('A3 regression: removeSet + addSet clears full and partial R/L side state so re-added rows start unchecked', async () => {
+  // Case 1: full R+L on set 3 -> removeSet -> addSet -> new set 3 is unchecked on phone & Watch, finish saves 2 sets
+  const dataFull = sampleState();
+  dataFull.exercises[2].repsRL = true;
+  const appFull = await loadApp({ data: dataFull, now: '2027-01-01T15:00:00.000Z' });
+  appFull.run("openEx('t3')");
+  appFull.run(
+    "toggleSide('t3', 0, 'R'); toggleSide('t3', 0, 'L'); toggleSide('t3', 1, 'R'); toggleSide('t3', 1, 'L'); toggleSide('t3', 2, 'R'); toggleSide('t3', 2, 'L')",
+  );
+  await settle();
+  appFull.run("removeSet('t3'); addSet('t3')");
+  await settle();
+  assert.deepEqual(appFull.json("setSideState(ex('t3'), 2, sets('t3')[2])"), { r: false, l: false });
+  assert.equal(appFull.json("sets('t3')[2].logged"), false);
+  const htmlFull = appFull.html('view');
+  assert.ok(htmlFull.includes('aria-label="Complete set 3 right"'));
+  assert.ok(htmlFull.includes('aria-label="Complete set 3 left"'));
+  assert.ok(!htmlFull.includes('aria-label="Undo set 3 right"'));
+  assert.ok(!htmlFull.includes('aria-label="Undo set 3 left"'));
+  const watchRowFull = appFull
+    .json('Capacitor.Plugins.LiftLogNative.workout')
+    .exercises.find((e) => e.id === 't3').sets[2];
+  assert.deepEqual([watchRowFull.loggedR, watchRowFull.loggedL, watchRowFull.logged], [false, false, false]);
+  appFull.run('finish()');
+  await settle();
+  await appFull.upload();
+  assert.equal(appFull.cloud().history[0].sets.t3.length, 2);
+
+  // Case 2: partial R only on set 3 -> removeSet -> addSet -> new set 3 starts unchecked on phone & Watch
+  const dataPartial = sampleState();
+  dataPartial.exercises[2].repsRL = true;
+  const appPartial = await loadApp({ data: dataPartial, now: '2027-01-01T15:00:00.000Z' });
+  appPartial.run("openEx('t3'); toggleSide('t3', 2, 'R')");
+  await settle();
+  assert.deepEqual(appPartial.json("setSideState(ex('t3'), 2, sets('t3')[2])"), { r: true, l: false });
+  appPartial.run("removeSet('t3'); addSet('t3')");
+  await settle();
+  assert.deepEqual(appPartial.json("setSideState(ex('t3'), 2, sets('t3')[2])"), { r: false, l: false });
+  assert.equal(appPartial.run('hasAnyPartialSides()'), false);
+  const htmlPartial = appPartial.html('view');
+  assert.ok(htmlPartial.includes('aria-label="Complete set 3 right"'));
+  assert.ok(htmlPartial.includes('aria-label="Complete set 3 left"'));
+  const watchRowPartial = appPartial
+    .json('Capacitor.Plugins.LiftLogNative.workout')
+    .exercises.find((e) => e.id === 't3').sets[2];
+  assert.deepEqual([watchRowPartial.loggedR, watchRowPartial.loggedL, watchRowPartial.logged], [false, false, false]);
+});
+
+test('A3/A6 regression: undoing one side of a set logged without a local side record preserves the other side', async () => {
+  const data = sampleState();
+  data.exercises[2].repsRL = true;
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+  app.run("openEx('t3')");
+  // Set 1 completed via webToggle (or pulled from PWA) with no liftlog-native:sides entry
+  app.run("webToggle('t3', 0)");
+  await settle();
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: true, l: true });
+
+  // Undo R -> L must stay done (not wiped!)
+  app.run("toggleSide('t3', 0, 'R')");
+  await settle();
+  assert.equal(app.json("sets('t3')[0].logged"), false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: false, l: true });
+  const html = app.html('view');
+  assert.ok(html.includes('aria-label="Complete set 1 right"'));
+  assert.ok(html.includes('aria-label="Undo set 1 left"'));
+  const watchRow = app
+    .json('Capacitor.Plugins.LiftLogNative.workout')
+    .exercises.find((e) => e.id === 't3').sets[0];
+  assert.deepEqual([watchRow.loggedR, watchRow.loggedL, watchRow.logged], [false, true, false]);
+
+  // Same for undoing L on a set logged without a local side record -> R stays done
+  app.run("webToggle('t3', 1); toggleSide('t3', 1, 'L')");
+  await settle();
+  assert.equal(app.json("sets('t3')[1].logged"), false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 1, sets('t3')[1])"), { r: true, l: false });
+});
+
+test('A3 regression: a row unlogged in the PWA (or with a stale {r:true,l:true} entry) never shows both sides done', async () => {
+  const data = sampleState();
+  data.exercises[2].repsRL = true;
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+  app.run("openEx('t3'); toggleSide('t3', 0, 'R'); toggleSide('t3', 0, 'L')");
+  await settle();
+  await app.upload();
+  assert.equal(app.cloud().session.sets.t3[0].logged, true);
+
+  // Inject a legacy {r: true, l: true} entry too so both current and upgraded storage are covered
+  app.run(
+    "localStorage.setItem(SIDE_KEY, JSON.stringify({ session: state.session.date, sets: { t3: { 0: { r: true, l: true } } } }))",
+  );
+
+  // Simulate the set being unchecked in the PWA and pulled back into native
+  const pwaUnchecked = structuredClone(app.cloud());
+  pwaUnchecked.session.sets.t3[0].logged = false;
+  app.store.map.set('shared-workout-database', JSON.stringify(pwaUnchecked));
+  await app.run('pull(true)');
+  await settle();
+
+  assert.equal(app.json("sets('t3')[0].logged"), false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: false, l: false });
+  assert.equal(app.run('hasAnyPartialSides()'), false);
+  const html = app.html('view');
+  assert.ok(html.includes('aria-label="Complete set 1 right"'));
+  assert.ok(html.includes('aria-label="Complete set 1 left"'));
+  const watchRow = app
+    .json('Capacitor.Plugins.LiftLogNative.workout')
+    .exercises.find((e) => e.id === 't3').sets[0];
+  assert.deepEqual([watchRow.loggedR, watchRow.loggedL, watchRow.logged], [false, false, false]);
+
+  // Even without a pull (row unlogged outside toggleSide while a stale {r:true,l:true} entry exists),
+  // setSideState treats the entry as stale and tapping R checks only R (does not falsely complete L).
+  app.run(
+    "localStorage.setItem(SIDE_KEY, JSON.stringify({ session: state.session.date, sets: { t3: { 0: { r: true, l: true } } } }))",
+  );
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: false, l: false });
+  app.run("toggleSide('t3', 0, 'R')");
+  await settle();
+  assert.equal(app.json("sets('t3')[0].logged"), false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: true, l: false });
+});
+
 test('A5: History chart plots session time + overtime over time, omits missing-timer sessions, and labels efficiency', async () => {
   const data = sampleState();
   data.history = [

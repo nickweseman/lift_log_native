@@ -12,7 +12,8 @@ const FRESH_MS = 60000;
 
 function isLoggedEntryActive(l) {
   const e = ex(l.exercise);
-  const row = state.session.sets[l.exercise]?.[l.set];
+  const hasRows = Array.isArray(state.session.sets[l.exercise]);
+  const row = hasRows ? state.session.sets[l.exercise][l.set] : e ? peekSets(l.exercise)[l.set] : null;
   if (e && repsRL(e) && (l.side === 'R' || l.side === 'L')) {
     const s = setSideState(e, l.set, row);
     return l.side === 'R' ? s.r : s.l;
@@ -205,7 +206,7 @@ function applyWatchEvent(event, applied) {
         (curState.l ? 'L' : curState.r ? 'R' : null);
       if (!side) return null;
       if ((side === 'R' && !curState.r) || (side === 'L' && !curState.l)) return null;
-      const after = writeSetSide(e, i, side, false);
+      const after = writeSetSide(e, i, side, false, rows[i]);
       if (rows[i].logged && !(after.r && after.l)) {
         webToggle(e.id, i);
       } else {
@@ -239,7 +240,7 @@ function applyWatchEvent(event, applied) {
       const leftVal = event.repsL ?? event.reps;
       if (leftVal != null) rows[i].repsL = leftVal;
     }
-    const after = writeSetSide(e, i, side, true);
+    const after = writeSetSide(e, i, side, true, rows[i]);
     state.category ||= groups(e).find((c) => CATS.includes(c)) || null;
     claimFirst(e);
     if (after.r && after.l && !rows[i].logged) {

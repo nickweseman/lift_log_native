@@ -93,6 +93,7 @@ function restSidesTarget(e) {
 }
 
 // Local-only per-side completion for R/L split working sets (never synced into cloud sets).
+// Only partial (single-side) rows need entries here; completed rows use `row.logged === true`.
 // {session: ISO date, sets: {exerciseId: {rowIndex: {r: bool, l: bool}}}}
 function sideProgress() {
   const sessionDate = typeof state !== 'undefined' ? state?.session?.date : null;
@@ -102,24 +103,34 @@ function sideProgress() {
 }
 
 function setSideState(e, i, row) {
+  if (!row) return { r: false, l: false };
   if (!e || !repsRL(e)) {
-    const done = !!row?.logged;
+    const done = !!row.logged;
     return { r: done, l: done };
   }
-  if (row?.logged) return { r: true, l: true };
+  if (row.logged) return { r: true, l: true };
   const entry = sideProgress().sets[e.id]?.[i];
+  // Never report both sides done when row.logged is false: treat a stale {r: true, l: true} entry as cleared.
+  if (entry?.r === true && entry?.l === true) return { r: false, l: false };
   return { r: entry?.r === true, l: entry?.l === true };
 }
 
-function writeSetSide(e, i, side, done) {
-  const prog = sideProgress();
-  const byEx = (prog.sets[e.id] ||= {});
-  const cur = byEx[i] || { r: false, l: false };
+function writeSetSide(e, i, side, done, row) {
+  const resolvedRow =
+    row !== undefined
+      ? row
+      : typeof state !== 'undefined'
+        ? state?.session?.sets?.[e?.id]?.[i]
+        : null;
+  const cur = setSideState(e, i, resolvedRow);
   const next = {
     r: side === 'R' ? !!done : !!cur.r,
     l: side === 'L' ? !!done : !!cur.l,
   };
-  if (!next.r && !next.l) {
+  const prog = sideProgress();
+  const byEx = (prog.sets[e.id] ||= {});
+  // Store only partial (single-side) state; both-true lives on row.logged and both-false needs no entry.
+  if (next.r === next.l) {
     delete byEx[i];
     if (!Object.keys(byEx).length) delete prog.sets[e.id];
   } else {
@@ -127,6 +138,68 @@ function writeSetSide(e, i, side, done) {
   }
   writeNative(SIDE_KEY, prog);
   return next;
+}
+
+function pruneSideProgressForExercise(id, maxRows) {
+  const prog = sideProgress();
+  const byEx = prog.sets[id];
+  if (!byEx) return;
+  let changed = false;
+  for (const key of Object.keys(byEx)) {
+    const idx = Number(key);
+    if (!Number.isInteger(idx) || idx < 0 || idx >= maxRows) {
+      delete byEx[key];
+      changed = true;
+    }
+  }
+  if (!Object.keys(byEx).length) {
+    delete prog.sets[id];
+    changed = true;
+  }
+  if (changed) writeNative(SIDE_KEY, prog);
+}
+
+function clearSideProgress() {
+  const sessionDate = typeof state !== 'undefined' ? state?.session?.date : null;
+  writeNative(SIDE_KEY, { session: sessionDate, sets: {} });
+}
+
+function reconcileSideProgress() {
+  if (typeof state === 'undefined' || !state?.session) return;
+  const saved = readNative(SIDE_KEY);
+  const sessionDate = state.session.date;
+  if (!saved.sets || typeof saved.sets !== 'object') return;
+  if (saved.session !== sessionDate) {
+    if (Object.keys(saved.sets).length) clearSideProgress();
+    return;
+  }
+  let changed = false;
+  for (const [id, byIdx] of Object.entries(saved.sets)) {
+    const e = typeof ex === 'function' ? ex(id) : null;
+    if (!e || !repsRL(e) || !byIdx || typeof byIdx !== 'object') {
+      delete saved.sets[id];
+      changed = true;
+      continue;
+    }
+    const rows = state.session.sets?.[id];
+    for (const [key, entry] of Object.entries(byIdx)) {
+      const idx = Number(key);
+      const outOfBounds =
+        !Number.isInteger(idx) || idx < 0 || (Array.isArray(rows) && idx >= rows.length);
+      const row = Array.isArray(rows) ? rows[idx] : null;
+      const r = entry?.r === true;
+      const l = entry?.l === true;
+      if (outOfBounds || row?.logged || r === l) {
+        delete byIdx[key];
+        changed = true;
+      }
+    }
+    if (!Object.keys(byIdx).length) {
+      delete saved.sets[id];
+      changed = true;
+    }
+  }
+  if (changed) writeNative(SIDE_KEY, saved);
 }
 
 function isRowComplete(e, i, row) {
@@ -149,8 +222,14 @@ function hasAnyPartialSides() {
   for (const [id, byIdx] of Object.entries(setsByEx)) {
     const e = typeof ex === 'function' ? ex(id) : null;
     if (!e || !repsRL(e)) continue;
-    for (const entry of Object.values(byIdx || {})) {
-      if (entry?.r || entry?.l) return true;
+    const rows = state.session.sets?.[id];
+    for (const [key, entry] of Object.entries(byIdx || {})) {
+      const idx = Number(key);
+      if (!Number.isInteger(idx) || idx < 0) continue;
+      if (Array.isArray(rows) && (idx >= rows.length || rows[idx]?.logged)) continue;
+      const r = entry?.r === true;
+      const l = entry?.l === true;
+      if (r !== l) return true;
     }
   }
   return false;

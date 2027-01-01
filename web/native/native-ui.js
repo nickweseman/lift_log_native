@@ -430,7 +430,7 @@ function toggleSide(id, i, side) {
   const wasDone = side === 'R' ? before.r : before.l;
   const nextDone = !wasDone;
   const key = `set:${id}:${i}:${side}`;
-  const after = writeSetSide(e, i, side, nextDone);
+  const after = writeSetSide(e, i, side, nextDone, row);
   const nowBoth = after.r && after.l;
   if (nowBoth !== !!row.logged) {
     webToggle(id, i);
@@ -479,6 +479,28 @@ const webChange = change;
 change = function (id, i, k, delta) {
   webChange(id, i, k, delta);
   if (k === 'reps' || k === 'repsL') syncEditedAllowance(id, i, k);
+};
+
+const webRemoveSet = removeSet;
+removeSet = function (id) {
+  const before = sets(id).length;
+  webRemoveSet(id);
+  const after = sets(id).length;
+  if (after < before) {
+    pruneSideProgressForExercise(id, after);
+    if (typeof publishWorkout === 'function') publishWorkout();
+  }
+};
+
+const webSetOrder = setOrder;
+setOrder = function (id, order) {
+  const hadSets = state.session.sets[id] !== undefined;
+  webSetOrder(id, order);
+  if (hadSets && state.session.sets[id] === undefined) {
+    pruneSideProgressForExercise(id, 0);
+    render();
+    if (typeof publishWorkout === 'function') publishWorkout();
+  }
 };
 
 function toggleWarmup(id, i) {
@@ -707,6 +729,7 @@ finish = function () {
   const finishNowMs = Date.now();
   webFinish();
   if (state.history.length === before) return; // nothing logged: not finished
+  clearSideProgress();
   const entry = state.history[0];
   const id = entry.id;
   const finishedAtMs = parseIsoMs(entry.date) ?? finishNowMs;
@@ -1035,6 +1058,7 @@ pull = async function (automatic = false) {
     if (sessionReplaced) {
       await resetNativeSessionForNewCloudSession();
     }
+    reconcileSideProgress();
   } finally {
     pullingCloud = Math.max(0, pullingCloud - 1);
   }
@@ -1048,4 +1072,7 @@ document.addEventListener('visibilitychange', () => {
 });
 setInterval(tickRestBar, 250);
 drawRestBar();
-setTimeout(reconcileSessionTimer, 0);
+setTimeout(() => {
+  reconcileSideProgress();
+  reconcileSessionTimer();
+}, 0);

@@ -462,6 +462,42 @@ test('A6: R/L side logging syncs bidirectionally between Watch and phone without
   assert.equal(app.json('native.timer.key'), 'set:t3:1:L');
 });
 
+test('A6 regression: Watch undo of one side on an R/L set logged without a local side record preserves the other side', async () => {
+  const data = sampleState();
+  data.exercises[2].repsRL = true;
+  // Set 1 already logged in the PWA (no liftlog-native:sides entry on this phone)
+  data.session.sets.t3 = [
+    { weight: 50, reps: 10, repsL: 10, logged: true },
+    { weight: 50, reps: 10, repsL: 10, logged: false },
+    { weight: 50, reps: 10, repsL: 10, logged: false },
+  ];
+  const app = await loadApp({ data, now: '2027-01-01T15:00:00.000Z' });
+  const t3Watch = () => seen(app).exercises.find((e) => e.id === 't3');
+  assert.deepEqual(
+    [t3Watch().sets[0].loggedR, t3Watch().sets[0].loggedL, t3Watch().sets[0].logged],
+    [true, true, true],
+  );
+
+  // Watch undoes R on set 1 -> matches Swift Workout.apply(.undo): R becomes false, L stays true, logged becomes false
+  await watch(app, { id: 'u-r-pwa', kind: 'undo', exercise: 't3', set: 0, side: 'R', at: 2 });
+  await app.upload();
+  assert.equal(app.cloud().session.sets.t3[0].logged, false);
+  assert.deepEqual(app.json("setSideState(ex('t3'), 0, sets('t3')[0])"), { r: false, l: true });
+  assert.deepEqual(
+    [t3Watch().sets[0].loggedR, t3Watch().sets[0].loggedL, t3Watch().sets[0].logged],
+    [false, true, false],
+  );
+
+  // Re-logging R from Watch completes set 1 again cleanly
+  await watch(app, log('relog-r', 't3', 0, 10, { side: 'R', at: 3 }));
+  await app.upload();
+  assert.equal(app.cloud().session.sets.t3[0].logged, true);
+  assert.deepEqual(
+    [t3Watch().sets[0].loggedR, t3Watch().sets[0].loggedL, t3Watch().sets[0].logged],
+    [true, true, true],
+  );
+});
+
 test('A8: Progression messages (weight/reps up and down) mirror to Watch and dismiss bidirectionally', async () => {
   const data = sampleState();
   data.history = [

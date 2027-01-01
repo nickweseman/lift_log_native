@@ -52,8 +52,14 @@ Branch: `mc/issue-31`
 
 ## Verification
 
-- Local: `npm test` (78 Node tests passing), `npm run web:build`, `git diff --check origin/master..HEAD`.
+- Local: `npm test` (82 Node tests passing, including Round 2 regressions for R/L `removeSet`/`addSet` full & partial, single-side undo with no local side record on phone & Watch, and rows unlogged in the PWA / stale `{r: true, l: true}` entries), `npm run web:build`, `git diff --check origin/master...HEAD`.
 - CI: `Tests` (`web` + `core` Swift tests on Linux), `IPA Build` (`LiftLog-ipa` + `LiftLog-phone-only`), and `IPA Inspection` (tracked on PR).
+
+## Round 2 Fixes (Checker Defects 1–3)
+
+- **Defect 1 (`A3`, removed and re-added R/L set):** Wrapped `removeSet` (and `setOrder` when resetting rows) in `web/native/native-ui.js` to prune `liftlog-native:sides` entries at removed indices (`pruneSideProgressForExercise`), cleared `liftlog-native:sides` on `finish()` (`clearSideProgress`), and stored only partial (single-side) entries in `liftlog-native:sides` (`writeSetSide`) so completed rows rely on `row.logged === true`.
+- **Defect 2 (`A3`/`A6`, single-side undo clearing both sides):** `writeSetSide` now initializes from `setSideState(e, i, row)` (falling back to `state.session.sets[e.id][i]`), so undoing one side of a row logged without a local side record (e.g. PWA or pre-update) preserves the other side on both phone (`toggleSide`) and Watch (`applyWatchEvent`), matching Swift's `Workout.apply(.undo)`.
+- **Defect 3 (`A3`, row unlogged elsewhere still showing both sides done):** `setSideState` returns `{r: false, l: false}` when `!row` or when a stored `{r: true, l: true}` entry contradicts `row.logged === false`; `hasAnyPartialSides` ignores stale/out-of-bounds entries; `reconcileSideProgress()` prunes stale entries on `pull()` and startup.
 
 ## Open / Unverified
 
