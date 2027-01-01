@@ -131,14 +131,14 @@ Read `SPEC.md` first; its Revisions 2 to 5 override earlier text (no phase gates
 
 Made where the spec was silent:
 
-- Overtime counts only after working sets, not after warm-ups or timer tests.
+- Overtime counts on working sets and warm-up intervals (including warm-up -> set 1), not timer tests.
 - **Stop** keeps the overtime so far. Finishing the workout drops the rest still running, since no set follows it.
 - Unchecking a set brings back the rest that was running before it.
 - A rest forgotten for over 4 hours is cleared.
 - Body part and compound/accessory are guessed from the exercise name (`rest-rules.js`), because the synced data has
   only the workout group. Both can be changed per exercise on the phone.
 - Session overtime also shows small on the Live Activity (the spec says both yes and no).
-- Reps −/+ on the Live Activity changes both sides together for exercises counted per side. The Watch app sets each.
+- Reps −/+ on the Live Activity changes the active side for R/L split exercises (R then L); the Watch app logs each side separately too.
 - The zero notification uses a silent sound file, so the phone vibrates without a sound. The Watch may still chime
   unless it is in Silent Mode. With the Watch app running, both it and the notification tap the wrist.
 - "Start rest timer" in Shortcuts uses the current exercise's rest, and its overtime counts.

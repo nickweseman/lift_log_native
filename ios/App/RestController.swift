@@ -15,6 +15,7 @@ final class RestController {
     private var quick: QuickLog
     private var shownNext: NextSet?
     private var shownExerciseName: String?
+    private var shownSetProgress: SetProgress?
     private var hapticTimer: Timer?
     private var zeroTimer: Timer?
     private var zeroBackgroundTask = UIBackgroundTaskIdentifier.invalid
@@ -42,7 +43,7 @@ final class RestController {
     func activate() {
         RestCommands.togglePause = { [weak self] in self?.change { $0.togglePause(at: .now) } }
         RestCommands.extend = { [weak self] in self?.change { $0.extend(at: .now) } }
-        RestCommands.log = { [weak self] exercise, set in _ = self?.log(exercise: exercise, set: set) }
+        RestCommands.log = { [weak self] exercise, set, side in _ = self?.log(exercise: exercise, set: set, side: side) }
         RestCommands.adjust = { [weak self] in self?.adjustReps(by: $0) }
         RestCommands.settle = { [weak self] in await self?.activity.settled() }
         notifier.activate()
@@ -118,7 +119,7 @@ final class RestController {
             }
             return
         }
-        if next != shownNext || currentExerciseName != shownExerciseName {
+        if next != shownNext || currentExerciseName != shownExerciseName || currentSetProgress != shownSetProgress {
             showNext()
         }
     }
@@ -132,23 +133,26 @@ final class RestController {
     var next: NextSet? { quick.next(in: watch.shownWorkout) }
     var hasOpenSession: Bool { session.hasOpenSession }
     var currentExerciseName: String? { watch.shownWorkout.activeExerciseName }
+    var currentSetProgress: SetProgress? { watch.shownWorkout.activeSetProgress }
 
     /// A timer test logs nothing, so it offers no set.
     private func showNext() {
         if quick.forgetOldEdit(in: watch.shownWorkout) { saveQuick() }
         shownNext = next
         shownExerciseName = currentExerciseName
+        shownSetProgress = currentSetProgress
         let isTest = session.current?.kind == .test
         let offered = isTest ? nil : shownNext
         let exerciseName = isTest ? nil : shownExerciseName
-        activity.show(session, next: offered, exerciseName: exerciseName)
+        let progress = isTest ? nil : shownSetProgress
+        activity.show(session, next: offered, exerciseName: exerciseName, setProgress: progress)
         notifier.schedule(session.current, next: offered)
     }
 
     /// Same path as a set logged on the Watch: starts the rest now, and the page saves the set.
     @discardableResult
-    func log(exercise: String? = nil, set: Int? = nil, reps: Int? = nil) -> WatchEvent? {
-        guard let event = quick.event(exercise: exercise, set: set, reps: reps, in: watch.shownWorkout, at: .now) else { return nil }
+    func log(exercise: String? = nil, set: Int? = nil, side: Side? = nil, reps: Int? = nil) -> WatchEvent? {
+        guard let event = quick.event(exercise: exercise, set: set, side: side, reps: reps, in: watch.shownWorkout, at: .now) else { return nil }
         watch.receive([event])
         return event
     }
@@ -181,43 +185,55 @@ final class RestController {
         guard let timer = session.current, timer.kind != .test else { return nil }
         let exerciseID: String?
         if timer.key.hasPrefix("set:") || timer.key.hasPrefix("warmup:") {
-            let parts = timer.key.split(separator: ":", maxSplits: 2)
+            let parts = timer.key.split(separator: ":")
             exerciseID = parts.count >= 2 ? String(parts[1]) : nil
         } else {
             exerciseID = watch.shownWorkout.current
         }
         if let next = self.next, exerciseID == nil || next.exercise == exerciseID {
-            let total = SetAllowance.totalReps(reps: next.reps, repsL: next.repsL)
-            return (Settings.allowance.seconds(forReps: next.reps, repsL: next.repsL), total)
+            let reps = next.activeReps
+            return (Settings.allowance.seconds(forReps: reps), reps)
         }
         return nil
     }
 
     /// Fallback rep basis for legacy timers persisted without `allowanceReps` (never switches an unedited rest to the next row).
     private func fallbackAllowanceReps(for timer: RestTimer) -> Int? {
-        let parts = timer.key.split(separator: ":", maxSplits: 2)
-        if parts.count == 3, let idx = Int(parts[2]), let ex = watch.shownWorkout.exercise(String(parts[1])) {
+        let parts = timer.key.split(separator: ":")
+        if parts.count >= 3, let idx = Int(parts[2]), let ex = watch.shownWorkout.exercise(String(parts[1])) {
+            let side = parts.count >= 4 ? Side(rawValue: String(parts[3])) : nil
             if parts[0] == "set", ex.sets.indices.contains(idx) {
                 let row = ex.sets[idx]
-                return SetAllowance.totalReps(reps: row.reps, repsL: row.repsL)
+                if let side { return side == .left ? (row.repsL ?? row.reps) : row.reps }
+                return row.reps
             }
             if parts[0] == "warmup", ex.warmups.indices.contains(idx) {
-                let r = ex.warmups[idx].effectiveReps
-                return SetAllowance.totalReps(reps: r, repsL: ex.sets.first?.repsL != nil ? r : nil)
+                if ex.nextWarmupTarget == nil {
+                    let firstSet = ex.next.row
+                    let upcomingSide = firstSet.nextSide
+                    return upcomingSide == .left ? (firstSet.repsL ?? firstSet.reps) : firstSet.reps
+                }
+                return ex.warmups[idx].effectiveReps
             }
         }
         return previousSetReps(for: watch.shownWorkout.currentExercise)
     }
 
-    /// Previous-set proxy reps for an exercise (last logged working set, else last completed warm-up).
+    /// Previous-set proxy reps for an exercise (last logged working set, else Set 1 prefilled reps once warm-ups finish).
     private func previousSetReps(for exercise: Workout.Exercise?) -> Int? {
         guard let exercise else { return nil }
-        if let last = exercise.sets.last(where: { $0.logged }) {
-            return SetAllowance.totalReps(reps: last.reps, repsL: last.repsL)
+        if let last = exercise.sets.last(where: { $0.isComplete }) {
+            return exercise.isSided ? (last.repsL ?? last.reps) : last.reps
         }
-        if let lastWarmup = exercise.warmups.last(where: { $0.done }) {
-            let r = lastWarmup.effectiveReps
-            return SetAllowance.totalReps(reps: r, repsL: exercise.sets.first?.repsL != nil ? r : nil)
+        if exercise.isSided, let partial = exercise.sets.first(where: { !$0.isComplete && ($0.isRDone || $0.isLDone) }) {
+            return partial.isRDone ? (partial.repsL ?? partial.reps) : partial.reps
+        }
+        if exercise.nextWarmupTarget == nil {
+            let firstSet = exercise.next.row
+            return firstSet.nextSide == .left ? (firstSet.repsL ?? firstSet.reps) : firstSet.reps
+        }
+        if let lastWarmup = exercise.warmups.last(where: { $0.done || ($0.doneR == true) || ($0.doneL == true) }) {
+            return lastWarmup.effectiveReps
         }
         return nil
     }
@@ -233,11 +249,11 @@ final class RestController {
         let reps: Int? = {
             if quick.hasEdit(in: watch.shownWorkout), let next = self.next,
                exercise == nil || next.exercise == exercise?.id {
-                return SetAllowance.totalReps(reps: next.reps, repsL: next.repsL)
+                return next.activeReps
             }
             if let prev = previousSetReps(for: exercise) { return prev }
             if let next = self.next, exercise == nil || next.exercise == exercise?.id {
-                return SetAllowance.totalReps(reps: next.reps, repsL: next.repsL)
+                return next.activeReps
             }
             return nil
         }()
@@ -360,19 +376,30 @@ final class RestController {
 
     private func scheduleHaptic() {
         hapticTimer?.invalidate()
-        guard let mark = session.nextMark(after: .now) else { return }
-        let timer = Timer(fire: mark, interval: 0, repeats: false) { [weak self] _ in
+        guard let mark = session.nextHapticMark(after: .now) else { return }
+        let timer = Timer(fire: mark.at, interval: 0, repeats: false) { [weak self] _ in
             MainActor.assumeIsolated {
                 // Late means the app was suspended at the mark: skip it.
-                if Settings.haptics, UIApplication.shared.applicationState == .active, Date.now.timeIntervalSince(mark) < 2 {
-                    UINotificationFeedbackGenerator().notificationOccurred(.warning)
-                    if let end = self?.session.current?.endsAt, abs(mark.timeIntervalSince(end)) < 0.5 {
+                if Settings.haptics, UIApplication.shared.applicationState == .active, Date.now.timeIntervalSince(mark.at) < 2 {
+                    switch mark.kind {
+                    case .targetReached:
+                        UINotificationFeedbackGenerator().notificationOccurred(.warning)
                         Task { @MainActor in
                             try? await Task.sleep(for: .milliseconds(150))
                             if Settings.haptics, UIApplication.shared.applicationState == .active {
                                 UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
                             }
                         }
+                    case .overtimeStarted:
+                        UINotificationFeedbackGenerator().notificationOccurred(.error)
+                        Task { @MainActor in
+                            try? await Task.sleep(for: .milliseconds(180))
+                            if Settings.haptics, UIApplication.shared.applicationState == .active {
+                                UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
+                            }
+                        }
+                    case .overtimeRepeat:
+                        UINotificationFeedbackGenerator().notificationOccurred(.error)
                     }
                 }
                 self?.scheduleHaptic()
@@ -416,9 +443,11 @@ final class RestController {
                     "id": event.id.uuidString, "at": ms(event.at), "kind": event.kind.rawValue, "exercise": event.exercise,
                 ]
                 values["set"] = event.set
+                values["side"] = event.side?.rawValue
                 values["reps"] = event.reps
                 values["repsL"] = event.repsL
                 values["undoes"] = event.undoes?.uuidString
+                values["alertId"] = event.alertId
                 return values
             },
         ]

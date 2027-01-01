@@ -1,11 +1,19 @@
 import Foundation
 
+/// One side of a unilateral (R/L split) exercise.
+public enum Side: String, Codable, Hashable, Sendable {
+    case right = "R"
+    case left = "L"
+
+    public var label: String { self == .right ? "Right" : "Left" }
+}
+
 /// A tap outside the web page: on the Watch, the Live Activity, the notification or in Shortcuts. The id makes delivery safe to repeat: each id is acted on once.
 public struct WatchEvent: Codable, Hashable, Sendable, Identifiable {
     public enum Kind: String, Codable, Sendable {
-        case log, undo, pick, warmup, undoWarmup, togglePause
+        case log, undo, pick, warmup, undoWarmup, togglePause, dismissAlert
 
-        /// Whether the web page must persist this event into workout data.
+        /// Whether the web page must persist/apply this event.
         /// Timer-only actions (pause/resume) live in Swift's `RestSession` and need no page confirmation.
         public var affectsWorkout: Bool { self != .togglePause }
     }
@@ -16,6 +24,8 @@ public struct WatchEvent: Codable, Hashable, Sendable, Identifiable {
     public var exercise: String
     /// Row the Watch was showing (log) or is undoing (undo).
     public var set: Int?
+    /// Side for R/L split exercises (`.right` or `.left`), nil for bilateral exercises.
+    public var side: Side?
     public var reps: Int?
     public var repsL: Int?
     /// For undo: the log event being undone, if it came from the Watch.
@@ -25,19 +35,24 @@ public struct WatchEvent: Codable, Hashable, Sendable, Identifiable {
     /// For togglePause: intended paused state (true = pause, false = resume), preventing simultaneous
     /// Watch + phone taps from cancelling each other out; nil toggles unconditionally.
     public var paused: Bool?
+    /// For dismissAlert: id of the progression alert dismissed on the Watch.
+    public var alertId: String?
 
-    public init(id: UUID = UUID(), at: Date, kind: Kind, exercise: String = "", set: Int? = nil, reps: Int? = nil,
-                repsL: Int? = nil, undoes: UUID? = nil, restKey: String? = nil, paused: Bool? = nil) {
+    public init(id: UUID = UUID(), at: Date, kind: Kind, exercise: String = "", set: Int? = nil, side: Side? = nil,
+                reps: Int? = nil, repsL: Int? = nil, undoes: UUID? = nil, restKey: String? = nil,
+                paused: Bool? = nil, alertId: String? = nil) {
         self.id = id
         self.at = at
         self.kind = kind
         self.exercise = exercise
         self.set = set
+        self.side = side
         self.reps = reps
         self.repsL = repsL
         self.undoes = undoes
         self.restKey = restKey
         self.paused = paused
+        self.alertId = alertId
     }
 }
 

@@ -34,7 +34,7 @@ export async function loadApp({ boot, data = sampleState(), storage = {}, now, w
     removeItem(k) { values.delete(k); }
   }
   const elements = new Map();
-  const element = () => ({ innerHTML: '', textContent: '', value: '', style: {}, focus() {}, click() {}, addEventListener() {} });
+  const element = () => ({ innerHTML: '', textContent: '', value: '', style: {}, focus() {}, click() {}, addEventListener() {}, querySelector: () => null });
   const timers = [];
   const classes = new Set();
   let fetchFails = Boolean(failFetch);

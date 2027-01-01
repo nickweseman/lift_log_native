@@ -14,8 +14,8 @@ private func sample() -> PhoneState {
     ]))
 }
 
-private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int? = nil, at: Date = t0) -> WatchEvent {
-    WatchEvent(at: at, kind: .log, exercise: exercise, set: set, reps: reps, repsL: repsL)
+private func log(_ exercise: String, set: Int? = nil, side: Side? = nil, reps: Int = 7, repsL: Int? = nil, at: Date = t0) -> WatchEvent {
+    WatchEvent(at: at, kind: .log, exercise: exercise, set: set, side: side, reps: reps, repsL: repsL)
 }
 
 @Test func logFillsTheNextRowAndStartsItsRest() {
@@ -29,15 +29,18 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(s.rest.current?.endsAt == at(150))
     #expect(s.rest.current?.allowanceSeconds == 46)
     #expect(s.rest.current?.allowanceReps == 9)
-    // Logging b with 6R + 5L = 11 actual reps (while set 1 of b is prefilled 8R + 9L = 17):
-    // Banks a's rest using actual logged reps (10 + 4*11 = 54s -> at t = 254, 150 + 54 + 50 -> 50s banked),
-    // and starts b's rest with previous-set proxy = 11 reps (54s, NOT 78s from unedited next row).
-    s.apply(log("b", reps: 6, repsL: 5, at: at(254)))
+    // Logging R side of sided exercise b with 6 reps (while L is prefilled at 9):
+    // Banks a's rest using actual logged 6 reps (10 + 4*6 = 34s -> at t = 234, 150 + 34 + 50 -> 50s banked),
+    // and starts R->L rest with L's prefilled 9 reps allowance (10 + 4*9 = 46s).
+    s.apply(log("b", side: .right, reps: 6, at: at(234)))
     #expect(s.workout.exercises[1].sets[0].reps == 6)
-    #expect(s.workout.exercises[1].sets[0].repsL == 5)
-    #expect(s.rest.current?.endsAt == at(374))
-    #expect(s.rest.current?.allowanceSeconds == 54)
-    #expect(s.rest.current?.allowanceReps == 11)
+    #expect(s.workout.exercises[1].sets[0].isRDone)
+    #expect(!s.workout.exercises[1].sets[0].isLDone)
+    #expect(!s.workout.exercises[1].sets[0].logged)
+    #expect(s.rest.current?.key == "set:b:0:R")
+    #expect(s.rest.current?.endsAt == at(354))
+    #expect(s.rest.current?.allowanceSeconds == 46)
+    #expect(s.rest.current?.allowanceReps == 9)
     #expect(s.rest.banked == 50)
 }
 
@@ -108,10 +111,16 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
 
 @Test func watchShowsUnconfirmedTapsOnTopOfThePhonesState() {
     let phone = sample()
-    let outbox = [WatchEvent(at: t0, kind: .pick, exercise: "b"), log("b"), log("b", at: at(1))]
+    let outbox = [
+        WatchEvent(at: t0, kind: .pick, exercise: "b"),
+        log("b", side: .right),
+        log("b", side: .left, at: at(1)),
+        log("b", side: .right, at: at(2)),
+        log("b", side: .left, at: at(3)),
+    ]
     let shown = phone.applying(outbox)
     #expect(shown.workout.exercises[1].loggedCount == 2)
-    // The phone handled all three before its answer arrived: nothing doubles.
+    // The phone handled all taps before its answer arrived: nothing doubles.
     #expect(shown.applying(outbox) == shown)
 }
 
@@ -188,7 +197,7 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(s.rest.current?.allowanceReps == 10)
     #expect(s.rest.current?.phase(at: at(35)) == .allowance)
     #expect(s.rest.current?.phase(at: at(80)) == .overtime)
-    #expect(s.rest.totalOvertime(at: at(100)) == 0) // warm-up overtime never counts toward session total
+    #expect(s.rest.totalOvertime(at: at(100)) == 20) // warm-up overtime counts toward session total
     // Same body-part sibling switches to 1x 60s warm-up (5 reps); different body part keeps 3
     #expect(s.workout.exercises[1].warmups.map(\.seconds) == [60])
     #expect(s.workout.exercises[1].warmups.map(\.effectiveReps) == [5])
@@ -198,7 +207,7 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(s.rest.current?.key == "warmup:a:1")
     #expect(s.rest.current?.endsAt == at(105))
     #expect(s.rest.current?.allowanceSeconds == 30) // 5 reps -> 10 + 4*5 = 30s
-    #expect(s.rest.banked == 0) // warm-up overtime never banks
+    #expect(s.rest.banked == 0) // within allowance (45 < 80)
 
     // Undo warm-up 2 restores warm-up 1's rest
     s.apply(WatchEvent(at: at(50), kind: .undoWarmup, exercise: "a", set: 1))
@@ -206,15 +215,18 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(s.rest.current?.key == "warmup:a:0")
     #expect(s.rest.current?.allowanceSeconds == 50)
 
-    // Re-complete warm-ups 2 and 3, then log Set 1
+    // Re-complete warm-ups 2 and 3, then log Set 1:
+    // Warm-up 3 (3 reps) is the LAST warm-up before Set 1 -> uses Set 1's pre-populated 8 reps (42s), NOT 3 reps (22s)!
     s.apply(WatchEvent(at: at(55), kind: .warmup, exercise: "a", set: 1))
     s.apply(WatchEvent(at: at(120), kind: .warmup, exercise: "a", set: 2))
     #expect(s.workout.exercises[0].nextWarmupIndex == nil)
     #expect(s.workout.exercises[0].loggedCount == 0)
     #expect(s.rest.current?.endsAt == at(180))
-    #expect(s.rest.current?.allowanceSeconds == 22) // 3 reps -> 10 + 4*3 = 22s
+    #expect(s.rest.current?.allowanceSeconds == 42) // A1: Set 1 default 8 reps -> 10 + 4*8 = 42s
+    #expect(s.rest.current?.allowanceReps == 8)
 
-    // Set 1 logged with 10 reps while Set 2 is prefilled at 8 -> previous-set proxy = 10 reps (50s)
+    // Set 1 logged with 10 reps at t=200 (within 60s rest + 50s actual allowance = 230s) -> 0s banked;
+    // Set 1 -> Set 2 uses previous-set proxy = 10 reps (50s).
     s.apply(log("a", set: 0, reps: 10, at: at(200)))
     #expect(s.workout.exercises[0].loggedCount == 1)
     #expect(s.rest.current?.kind == .working)
@@ -223,14 +235,16 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(s.rest.current?.allowanceReps == 10)
     #expect(s.rest.banked == 0)
 
-    // Unilateral exercise warm-up sums both sides (10R + 10L = 20 -> 10 + 4*20 = 90s)
+    // Unilateral exercise warm-up 1 R uses single-side reps (10 reps -> 10 + 4*10 = 50s), NOT 20 reps
     let sidedRows = (0..<2).map { _ in Workout.SetRow(weight: "15 lb", reps: 8, repsL: 8) }
     var sided = PhoneState(workout: Workout(exercises: [
-        .init(id: "u", name: "Single-arm row", groups: ["Back"], restSeconds: 120, sets: sidedRows, warmups: firstPlan),
+        .init(id: "u", name: "Single-arm row", groups: ["Back"], restSeconds: 120, sets: sidedRows, warmups: firstPlan, restSidesSeconds: 45),
     ]))
-    sided.apply(WatchEvent(at: t0, kind: .warmup, exercise: "u", set: 0))
-    #expect(sided.rest.current?.allowanceSeconds == 90)
-    #expect(sided.rest.current?.allowanceReps == 20)
+    sided.apply(WatchEvent(at: t0, kind: .warmup, exercise: "u", set: 0, side: .right))
+    #expect(sided.rest.current?.key == "warmup:u:0:R")
+    #expect(sided.rest.current?.endsAt == at(30)) // min(30, 45)
+    #expect(sided.rest.current?.allowanceSeconds == 50)
+    #expect(sided.rest.current?.allowanceReps == 10)
 }
 
 @Test func legacyExercisePayloadWithoutWarmupsDecodesCleanly() throws {
@@ -406,21 +420,22 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(s.rest.current?.remaining(at: at(600)) == 150)
 
     // 3. Watch pauses during overtime (+25s past target+allowance); waiting 500s does not grow overage;
-    //    logging next set banks only 25s and starts next rest unpaused (4R + 3L = 7 reps -> 38s allowance)
+    //    logging next set (b R, 7 reps -> 38s allowance) banks only 25s and starts R->L rest unpaused (9L -> 46s allowance)
     s.apply(WatchEvent(at: at(813), kind: .togglePause, exercise: "a", restKey: "set:a:1", paused: true))
     #expect(s.rest.current?.phase(at: at(1313)) == .overtime)
     #expect(s.rest.totalOvertime(at: at(1313)) == 25)
-    s.apply(log("b", set: 0, reps: 4, repsL: 3, at: at(1313))) // 120s rest + 38s allowance -> endsAt = at(1433), overtimeStartsAt = at(1471)
+    s.apply(log("b", set: 0, side: .right, reps: 7, at: at(1313))) // 120s rest + 46s (9L) allowance -> endsAt = 1433, overtimeStartsAt = 1479
     #expect(s.rest.banked == 25)
-    #expect(s.rest.current?.key == "set:b:0")
+    #expect(s.rest.current?.key == "set:b:0:R")
     #expect(s.rest.current?.pausedAt == nil)
     #expect(s.rest.current?.remaining(at: at(1313)) == 120)
     #expect(s.rest.totalOvertime(at: at(1313)) == 25)
 
-    // 4. Watch pauses in overtime (+10s) then logs final working set on a (7 reps -> 38s allowance): banks only 10s and stops timer
-    s.apply(WatchEvent(at: at(1481), kind: .togglePause, exercise: "b", restKey: "set:b:0", paused: true))
-    #expect(s.rest.totalOvertime(at: at(1900)) == 35) // 25 banked + 10 frozen
-    let finalLog = log("a", set: 2, reps: 7, at: at(1900))
+    // 4. Watch pauses in overtime (+10s at 1489) then logs final working set on a (7 reps -> 38s allowance):
+    //    banks 1489 - (1433 + 38) = 18s (wait: actual logged 7 reps gives 38s allowance for the ended rest -> 1489 - 1471 = 18s -> total 43s)
+    s.apply(WatchEvent(at: at(1489), kind: .togglePause, exercise: "b", restKey: "set:b:0:R", paused: true))
+    #expect(s.rest.totalOvertime(at: at(1900)) == 35) // 25 banked + 10 frozen (display uses 46s allowance)
+    let finalLog = log("a", set: 2, reps: 9, at: at(1900)) // 9 reps -> 46s allowance -> banks exact 10s
     s.apply(finalLog)
     #expect(s.rest.current == nil)
     #expect(s.rest.banked == 35)
@@ -428,8 +443,8 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
 
     // 5. Undoing that final set restores the prior paused rest and prior banked total
     s.apply(WatchEvent(at: at(1905), kind: .undo, exercise: "a", set: 2, undoes: finalLog.id))
-    #expect(s.rest.current?.key == "set:b:0")
-    #expect(s.rest.current?.pausedAt == at(1481))
+    #expect(s.rest.current?.key == "set:b:0:R")
+    #expect(s.rest.current?.pausedAt == at(1489))
     #expect(s.rest.banked == 25)
 }
 
@@ -592,4 +607,164 @@ private func log(_ exercise: String, set: Int? = nil, reps: Int = 7, repsL: Int?
     #expect(!sessionEnded.rest.hasOpenSession)
     #expect(sessionEnded.rest.current == nil)
     #expect(sessionEnded.rest.activityRelevanceScore == RestSession.ActivityRelevance.closed)
+}
+
+@Test func set1AllowanceUsesPrefilledDefaultRepsAfter3Or5RepLastWarmup() {
+    let rows = (0..<3).map { _ in Workout.SetRow(weight: "90 lb", reps: 8) }
+
+    // First exercise of body part: 3 warm-ups (10 / 5 / 3 reps), default Set 1 reps = 8 -> allowance uses 8 (42s), NOT 3 (22s).
+    let threeWarmups: [Workout.WarmupStep] = [
+        .init(label: "10 reps @ 25%", seconds: 30, reps: 10),
+        .init(label: "5 reps @ 50%", seconds: 60, reps: 5),
+        .init(label: "3 reps @ 75%", seconds: 60, reps: 3),
+    ]
+    var first = PhoneState(workout: Workout(category: "Shoulders & Legs", exercises: [
+        .init(id: "sp", name: "Shoulder press", groups: ["Shoulders & Legs"], restSeconds: 150, sets: rows, bodyPart: "Shoulders", warmups: threeWarmups),
+    ]))
+    first.apply(WatchEvent(at: t0, kind: .warmup, exercise: "sp", set: 0))
+    #expect(first.rest.current?.allowanceReps == 10)
+    #expect(first.rest.current?.allowanceSeconds == 50) // warm-up interval keeps its own 10 reps
+    first.apply(WatchEvent(at: at(40), kind: .warmup, exercise: "sp", set: 1))
+    #expect(first.rest.current?.allowanceReps == 5)
+    #expect(first.rest.current?.allowanceSeconds == 30) // warm-up interval keeps its own 5 reps
+    first.apply(WatchEvent(at: at(110), kind: .warmup, exercise: "sp", set: 2))
+    #expect(first.rest.current?.allowanceReps == 8)
+    #expect(first.rest.current?.allowanceSeconds == 42) // A1: Set 1 uses default 8 reps (10 + 4*8 = 42s)
+
+    // Subsequent exercise of body part: 1 warm-up (5 reps), default Set 1 reps = 8 -> allowance uses 8 (42s), NOT 5 (30s).
+    let oneWarmup: [Workout.WarmupStep] = [
+        .init(label: "5 reps @ 50%", seconds: 60, reps: 5),
+    ]
+    var second = PhoneState(workout: Workout(category: "Shoulders & Legs", exercises: [
+        .init(id: "rd", name: "Rear delt", groups: ["Shoulders & Legs"], restSeconds: 120, sets: rows, bodyPart: "Shoulders", warmups: oneWarmup),
+    ]))
+    second.apply(WatchEvent(at: t0, kind: .warmup, exercise: "rd", set: 0))
+    #expect(second.rest.current?.allowanceReps == 8)
+    #expect(second.rest.current?.allowanceSeconds == 42)
+}
+
+@Test func rlSplitSequenceUsesSeparateSideAndSetRestsAndKeepsPhoneAndWatchIdentical() {
+    // A3 & A6: Rear delt Pec deck (One Arm) with 45s R<->L rest and 120s between-sets rest.
+    let oneWarmup: [Workout.WarmupStep] = [
+        .init(label: "5 reps @ 50%", seconds: 60, reps: 5),
+    ]
+    let rows = (0..<2).map { _ in Workout.SetRow(weight: "40 lb", reps: 9, repsL: 8) }
+    let initial = PhoneState(workout: Workout(category: "Shoulders & Legs", current: "rd", exercises: [
+        .init(id: "rd", name: "Rear delt · Pec deck", groups: ["Shoulders & Legs"], restSeconds: 120,
+              sets: rows, bodyPart: "Shoulders", warmups: oneWarmup, restSidesSeconds: 45),
+    ]))
+    var watch = initial
+    var phone = initial
+
+    func sendFromWatch(_ event: WatchEvent) {
+        watch.apply(event)
+        phone.apply(event)
+        #expect(watch == phone)
+    }
+
+    // 1. Warm-up R -> rest min(60, 45) = 45s, allowance = 5 reps (30s) for warm-up L
+    sendFromWatch(WatchEvent(at: t0, kind: .warmup, exercise: "rd", set: 0, side: .right))
+    #expect(watch.workout.exercises[0].warmups[0].isRDone(sided: true))
+    #expect(!watch.workout.exercises[0].warmups[0].isLDone(sided: true))
+    #expect(watch.workout.exercises[0].nextWarmupTarget?.side == .left)
+    #expect(watch.rest.current?.key == "warmup:rd:0:R")
+    #expect(watch.rest.current?.endsAt == at(45))
+    #expect(watch.rest.current?.allowanceReps == 5)
+    #expect(watch.rest.current?.allowanceSeconds == 30)
+
+    // 2. Warm-up L at t+85 (10s past 45+30=75 -> 10s banked!) -> rest 60s, Set 1 R allowance = 9 reps (46s)
+    sendFromWatch(WatchEvent(at: at(85), kind: .warmup, exercise: "rd", set: 0, side: .left))
+    #expect(watch.workout.exercises[0].warmups[0].done)
+    #expect(watch.workout.exercises[0].nextWarmupTarget == nil)
+    #expect(watch.rest.banked == 10)
+    #expect(watch.rest.current?.key == "warmup:rd:0:L")
+    #expect(watch.rest.current?.endsAt == at(145))
+    #expect(watch.rest.current?.allowanceReps == 9)
+    #expect(watch.rest.current?.allowanceSeconds == 46)
+
+    // 3. Set 1 R at t+221 (30s past 145+46=191 -> 40s banked!) -> R<->L rest = 45s, Set 1 L allowance = 8 reps (42s)
+    let set1R = log("rd", set: 0, side: .right, reps: 9, at: at(221))
+    sendFromWatch(set1R)
+    #expect(watch.workout.exercises[0].sets[0].isRDone)
+    #expect(!watch.workout.exercises[0].sets[0].isLDone)
+    #expect(!watch.workout.exercises[0].sets[0].logged)
+    #expect(watch.workout.exercises[0].nextSide == .left)
+    #expect(watch.workout.exercises[0].setProgress == SetProgress(completed: 0, total: 2, inProgress: true))
+    #expect(watch.rest.banked == 40)
+    #expect(watch.rest.current?.key == "set:rd:0:R")
+    #expect(watch.rest.current?.endsAt == at(266))
+    #expect(watch.rest.current?.allowanceReps == 8)
+    #expect(watch.rest.current?.allowanceSeconds == 42)
+
+    // 4. Set 1 L at t+308 (exact 266+42=308 -> 0 extra overtime) -> between-sets rest = 120s, proxy 8 reps (42s)
+    let set1L = log("rd", set: 0, side: .left, reps: 9, repsL: 8, at: at(308))
+    sendFromWatch(set1L)
+    #expect(watch.workout.exercises[0].sets[0].logged)
+    #expect(watch.workout.exercises[0].loggedCount == 1)
+    #expect(watch.workout.exercises[0].setProgress == SetProgress(completed: 1, total: 2, inProgress: false))
+    #expect(watch.rest.banked == 40)
+    #expect(watch.rest.current?.key == "set:rd:0:L")
+    #expect(watch.rest.current?.endsAt == at(428))
+
+    // 5. Undo Set 1 L restores R->L rest and keeps Set 1 R done
+    sendFromWatch(WatchEvent(at: at(315), kind: .undo, exercise: "rd", set: 0, side: .left, undoes: set1L.id))
+    #expect(watch.workout.exercises[0].sets[0].isRDone)
+    #expect(!watch.workout.exercises[0].sets[0].isLDone)
+    #expect(!watch.workout.exercises[0].sets[0].logged)
+    #expect(watch.rest.current?.key == "set:rd:0:R")
+
+    // 6. Complete Set 1 L, Set 2 R, and final Set 2 L -> final side stops rest timer!
+    sendFromWatch(log("rd", set: 0, side: .left, reps: 9, repsL: 8, at: at(320)))
+    #expect(watch.rest.current?.key == "set:rd:0:L")
+    sendFromWatch(log("rd", set: 1, side: .right, reps: 9, at: at(450)))
+    #expect(watch.rest.current?.key == "set:rd:1:R")
+    #expect(watch.rest.current?.endsAt == at(495)) // still runs R<->L rest before final L!
+    sendFromWatch(log("rd", set: 1, side: .left, reps: 9, repsL: 8, at: at(500)))
+    #expect(watch.workout.exercises[0].loggedCount == 2)
+    #expect(watch.rest.current == nil) // final side stops timer
+}
+
+@Test func setProgressDotStatesAndProgressionAlertSyncAndDismiss() throws {
+    // A7: SetProgress dots (done, current, currentPartial, remaining, and >6 cap)
+    let p0 = SetProgress(completed: 0, total: 3)
+    #expect(p0.dotStates == [.current, .remaining, .remaining])
+    let p1 = SetProgress(completed: 1, total: 3, inProgress: true)
+    #expect(p1.dotStates == [.done, .currentPartial, .remaining])
+    let p2 = SetProgress(completed: 2, total: 3)
+    #expect(p2.dotStates == [.done, .done, .current])
+    let p3 = SetProgress(completed: 3, total: 3)
+    #expect(p3.dotStates == [.done, .done, .done])
+    #expect(SetProgress(completed: 2, total: 6).showsCompactDots)
+    #expect(!SetProgress(completed: 2, total: 7).showsCompactDots)
+
+    // A8: Progression alert round-trips via WatchMessage and dismisses idempotently by alertId
+    let alert = ProgressionAlert(
+        id: "alert-1",
+        tone: .positive,
+        title: "NEW WEIGHT PR!",
+        headline: "140 lb · +5 lb",
+        exercise: "Shoulder press · Hammer Strength",
+        detail: "You leveled up. Keep going!"
+    )
+    var s = sample()
+    s.workout.alert = alert
+    let encoded = try #require(WatchMessage.encode(fitting: s))
+    var watch = try #require(WatchMessage.decode(PhoneState.self, from: encoded))
+    #expect(watch.workout.alert == alert)
+
+    // Stale dismiss for another alertId does not clear current alert
+    watch.apply(WatchEvent(at: t0, kind: .dismissAlert, alertId: "old-alert"))
+    #expect(watch.workout.alert == alert)
+
+    // Matching dismiss clears alert without altering rest timer or sets
+    let dismiss = WatchEvent(at: at(1), kind: .dismissAlert, alertId: "alert-1")
+    watch.apply(dismiss)
+    #expect(watch.workout.alert == nil)
+    s.apply(dismiss)
+    #expect(s.workout.alert == nil)
+
+    // WatchJournal queues dismissAlert so the web page dismisses the phone overlay too
+    var journal = WatchJournal()
+    #expect(journal.accept(dismiss))
+    #expect(journal.pending == [dismiss])
 }

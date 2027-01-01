@@ -14,7 +14,9 @@ struct LogNextSetIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult & ProvidesDialog {
         let logged = await MainActor.run { () -> String? in
             guard let next = RestController.shared.next, let event = RestController.shared.log(reps: reps) else { return nil }
-            return "\(next.name), set \(next.set + 1): \(event.reps ?? next.reps) reps"
+            let loggedReps = event.reps ?? event.repsL ?? next.activeReps
+            let sideSuffix = next.side.map { " \($0.rawValue)" } ?? ""
+            return "\(next.name), set \(next.set + 1)\(sideSuffix): \(loggedReps) reps"
         }
         guard let logged else { throw ShortcutError.noExercise }
         await RestCommands.settle()

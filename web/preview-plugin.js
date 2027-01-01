@@ -29,7 +29,7 @@
     watch: { paired: false },
   });
   const over = (allowanceOverride) => {
-    if (timer?.kind !== 'working') return 0;
+    if (!timer || timer.kind === 'test') return 0;
     const ref = timer.pausedAt ?? Date.now();
     const allowance = Math.max(0, allowanceOverride ?? timer.allowanceSeconds ?? 0);
     return Math.max(0, (ref - (timer.endsAt + allowance * 1000)) / 1000);
@@ -176,9 +176,10 @@
             recordStart(e.at);
             sessionAbandoned = false;
             if (typeof e.restSeconds === 'number' && Number.isFinite(e.restSeconds) && e.restSeconds > 0) {
-              banked += over();
+              banked += over(e.previousAllowance);
+              const suffix = e.side ? `:${e.side}` : '';
               timer = {
-                key: `${e.kind === 'warmup' ? 'warmup' : 'set'}:${e.exercise}:${e.set ?? 0}`,
+                key: `${e.kind === 'warmup' ? 'warmup' : 'set'}:${e.exercise}:${e.set ?? 0}${suffix}`,
                 label: e.label || e.exercise,
                 kind: e.kind === 'warmup' ? 'warmup' : 'working',
                 startedAt: e.at,

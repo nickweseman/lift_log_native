@@ -568,18 +568,23 @@ final class IntentTests: XCTestCase {
                               allowanceSeconds: 42, allowanceReps: 8)
         let next = NextSet(exercise: "t2", name: "Chest Dips", set: 0, weight: "", reps: 10)
 
-        // 1. Active timer + allowance phase + switched exerciseName survives encode/decode intact.
+        // 1. Active timer + allowance phase + switched exerciseName + setProgress survives encode/decode intact.
+        let progress = SetProgress(completed: 2, total: 3, inProgress: false)
         let withTimer = RestActivityAttributes.ContentState(
-            timer: timer, banked: 35, next: next, phase: .allowance, exerciseName: "Chest Dips"
+            timer: timer, banked: 35, next: next, phase: .allowance, exerciseName: "Chest Dips · Matrix", setProgress: progress
         )
         let encodedWithTimer = try JSONEncoder().encode(withTimer)
         let decodedWithTimer = try JSONDecoder().decode(RestActivityAttributes.ContentState.self, from: encodedWithTimer)
         XCTAssertEqual(decodedWithTimer, withTimer)
         XCTAssertEqual(decodedWithTimer.timer, timer)
         XCTAssertEqual(decodedWithTimer.phase, .allowance)
-        XCTAssertEqual(decodedWithTimer.exerciseName, "Chest Dips")
+        XCTAssertEqual(decodedWithTimer.exerciseName, "Chest Dips · Matrix")
+        XCTAssertEqual(decodedWithTimer.setProgress, progress)
         XCTAssertEqual(decodedWithTimer.banked, 35)
         XCTAssertEqual(decodedWithTimer.next, next)
+        let face = RestFace(decodedWithTimer, isStale: false)
+        XCTAssertEqual(face.compactDisplayName, "Chest Dips")
+        XCTAssertEqual(face.setProgress, progress)
 
         // 2. Open no-timer gap (timer == nil) + exerciseName survives encode/decode intact.
         let withoutTimer = RestActivityAttributes.ContentState(

@@ -33,14 +33,46 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(s == RestSession())
 }
 
-@Test func warmupsAndTestsNeverCount() {
-    for kind in [RestKind.warmup, .test] {
-        var s = resting(30, kind: kind)
-        #expect(s.current!.overtime(at: at(100)) == 70)
-        #expect(s.totalOvertime(at: at(100)) == 0)
-        s.stop(at: at(100))
-        #expect(s.banked == 0)
-    }
+@Test func testsNeverCountWhileWarmupsCountOvertime() {
+    // Timer tests from Settings never count toward session overtime.
+    var testOnly = resting(30, kind: .test)
+    #expect(testOnly.current!.overtime(at: at(100)) == 70)
+    #expect(testOnly.totalOvertime(at: at(100)) == 0)
+    testOnly.stop(at: at(100))
+    #expect(testOnly.banked == 0)
+
+    // Warm-up intervals (including warm-up -> Set 1) count toward session overtime.
+    var warmup = resting(30, kind: .warmup)
+    #expect(warmup.current!.overtime(at: at(100)) == 70)
+    #expect(warmup.totalOvertime(at: at(100)) == 70)
+    warmup.stop(at: at(100))
+    #expect(warmup.banked == 70)
+}
+
+@Test func sessionOvertimeIncludesWarmupToSet1OverageJan1Sequence() {
+    // Reproduces Jan 1 Shoulder Press sequence (A2):
+    // Warm-up -> Set 1 over by 60s -> Set 2 rest shows over 1:00 -> Set 2 over by 113s (1:53) shows over 2:53
+    // -> Set 2 logged at +113s -> before Set 3 total = 60 + 113 = 173s (NOT 113s).
+    let allowance8 = SetAllowance.default.seconds(forReps: 8) // 10 + 4*8 = 42s
+    var s = RestSession()
+    // Last warm-up completes at t0: 60s rest + 42s Set 1 allowance -> overtime starts at t+102s.
+    s.start(key: "warmup:sp:2", label: "Shoulder press", kind: .warmup, seconds: 60,
+            allowanceSeconds: allowance8, allowanceReps: 8, at: t0)
+    // Set 1 logged at t+162s (60s past target + allowance) -> banks 60s!
+    s.start(key: "set:sp:0", label: "Shoulder press", kind: .working, seconds: 150,
+            allowanceSeconds: allowance8, allowanceReps: 8, previousAllowance: allowance8, at: at(162))
+    #expect(s.banked == 60)
+    // During Set 2 rest (t+200s): total overage is 60s (1:00), NOT 0:00.
+    #expect(s.totalOvertime(at: at(200)) == 60)
+    // Set 2 overtime starts at 162 + 150 + 42 = 354s. At t+467s (+113s = +1:53 current overtime):
+    // session total = 60 + 113 = 173s (2:53), NOT 113s.
+    #expect(s.current!.overtime(at: at(467)) == 113)
+    #expect(s.totalOvertime(at: at(467)) == 173)
+    // Set 2 logged at t+467s -> before Set 3 while resting, total overage = 173s (60 + 113).
+    s.start(key: "set:sp:1", label: "Shoulder press", kind: .working, seconds: 150,
+            allowanceSeconds: allowance8, allowanceReps: 8, previousAllowance: allowance8, at: at(467))
+    #expect(s.banked == 173)
+    #expect(s.totalOvertime(at: at(500)) == 173)
 }
 
 @Test func warmupStillBanksTheWorkingRestBeforeIt() {
@@ -245,12 +277,19 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
 }
 
 @Test func hapticMarks() {
+    // Zero-allowance timer: target at 120s, then every 30s in red overtime (150, 180, 210...), stops on pause/stop.
     var s = resting()
-    #expect(s.nextMark(after: at(5)) == at(120))
-    #expect(s.nextMark(after: at(120)) == at(180))
-    #expect(s.nextMark(after: at(200)) == at(240))
+    #expect(s.nextHapticMark(after: at(5)) == RestSession.HapticMark(at: at(120), kind: .targetReached))
+    #expect(s.nextHapticMark(after: at(120)) == RestSession.HapticMark(at: at(150), kind: .overtimeRepeat))
+    #expect(s.nextHapticMark(after: at(150)) == RestSession.HapticMark(at: at(180), kind: .overtimeRepeat))
+    #expect(s.nextHapticMark(after: at(200)) == RestSession.HapticMark(at: at(210), kind: .overtimeRepeat))
     s.togglePause(at: at(200))
+    #expect(s.nextHapticMark(after: at(200)) == nil)
     #expect(s.nextMark(after: at(200)) == nil)
+    s.togglePause(at: at(250)) // resumed -> endsAt = 170 -> next 30s mark at 260
+    #expect(s.nextHapticMark(after: at(250)) == RestSession.HapticMark(at: at(260), kind: .overtimeRepeat))
+    s.stop(at: at(255))
+    #expect(s.nextHapticMark(after: at(255)) == nil)
 }
 
 @Test func activityRelevanceScoreStaysMaxForOpenUnfinishedSession() {
@@ -521,7 +560,7 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(s.current!.allowanceRemaining(at: at(185)) == 15)
     #expect(s.current!.overtime(at: at(185)) == 0)
 
-    // Warm-ups also receive allowance and support live updates; timer tests stay at 0
+    // Warm-ups also receive allowance, count overtime toward session total, and support live updates; timer tests stay at 0
     var wu = RestSession()
     wu.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30,
              allowanceSeconds: allowance.seconds(forReps: 10), allowanceReps: 10, at: t0)
@@ -532,29 +571,34 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(wu.current!.allowanceRemaining(at: at(35)) == 45)
     #expect(wu.current!.phase(at: at(80)) == .overtime)
     #expect(wu.current!.overtime(at: at(95)) == 15)
-    #expect(wu.totalOvertime(at: at(95)) == 0) // warm-up overtime never counts toward session total
+    #expect(wu.totalOvertime(at: at(95)) == 15) // warm-up overtime counts toward session total
     wu.setAllowance(40, reps: 7)
     #expect(wu.current!.allowanceSeconds == 40)
     #expect(wu.current!.allowanceReps == 7)
     wu.stop(at: at(95))
-    #expect(wu.banked == 0)
+    #expect(wu.banked == 25) // 95 - (30 + 40) = 25s
 
-    // Timer tests stay at 0 allowance and ignore setAllowance
+    // Timer tests stay at 0 allowance, never bank overtime, and ignore setAllowance
     var t = resting(10, kind: .test)
     t.setAllowance(40, reps: 7)
     #expect(t.current!.allowanceSeconds == 0)
     #expect(t.current!.allowanceReps == nil)
+    #expect(t.totalOvertime(at: at(30)) == 0)
 }
 
 @Test func extendShortenPauseAndHapticsWithAllowance() {
     var s = RestSession()
     s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 150, allowanceSeconds: 38, at: t0)
 
-    // Haptic at target (150s) is unchanged; overtime minutes count from overtimeStartsAt (188s)
-    #expect(s.nextMark(after: at(5)) == at(150))
-    #expect(s.nextMark(after: at(150)) == at(248)) // 188 + 60, no false overtime buzz during allowance
-    #expect(s.nextMark(after: at(188)) == at(248))
-    #expect(s.nextMark(after: at(250)) == at(308))
+    // Haptics (A4): green->yellow at target (150s), yellow->red at overtime start (188s), then every 30s in red (218, 248, 278...).
+    #expect(s.nextHapticMark(after: at(5)) == RestSession.HapticMark(at: at(150), kind: .targetReached))
+    #expect(s.nextHapticMark(after: at(150)) == RestSession.HapticMark(at: at(188), kind: .overtimeStarted))
+    #expect(s.nextHapticMark(after: at(170)) == RestSession.HapticMark(at: at(188), kind: .overtimeStarted))
+    #expect(s.nextHapticMark(after: at(188)) == RestSession.HapticMark(at: at(218), kind: .overtimeRepeat))
+    #expect(s.nextHapticMark(after: at(218)) == RestSession.HapticMark(at: at(248), kind: .overtimeRepeat))
+    #expect(s.nextHapticMark(after: at(250)) == RestSession.HapticMark(at: at(278), kind: .overtimeRepeat))
+    #expect(s.nextMark(after: at(150)) == at(188))
+    #expect(s.nextMark(after: at(188)) == at(218))
 
     // Pause during allowance freezes allowance countdown and resumes cleanly
     s.togglePause(at: at(160)) // 28s of allowance left
@@ -659,23 +703,26 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(s.sessionStartedAt == t0)
     #expect(s.sessionElapsed(at: at(25)) == 25)
 
-    // Second warm-up and working sets do not reset sessionStartedAt.
+    // Second warm-up and working sets do not reset sessionStartedAt; warm-up overages bank too (A2).
+    // warmup:a:0 (30s) -> at(45) banks 15s; warmup:a:1 (60s -> 105) -> at(120) banks 15s (banked = 30s).
     s.start(key: "warmup:a:1", label: "Row", kind: .warmup, seconds: 60, at: at(45))
     #expect(s.sessionStartedAt == t0)
+    #expect(s.banked == 15)
     s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 120, at: at(120))
     #expect(s.sessionStartedAt == t0)
+    #expect(s.banked == 30)
     #expect(s.sessionElapsed(at: at(270)) == 270)
-    #expect(s.totalOvertime(at: at(270)) == 30)
+    #expect(s.totalOvertime(at: at(270)) == 60)
 
     // Pausing rest freezes rest/overtime, while session elapsed keeps counting.
     s.togglePause(at: at(270))
-    #expect(s.totalOvertime(at: at(330)) == 30)
+    #expect(s.totalOvertime(at: at(330)) == 60)
     #expect(s.sessionElapsed(at: at(330)) == 330)
     s.togglePause(at: at(330))
 
-    // Extending (+30s) erases current overtime, while session elapsed keeps counting.
+    // Extending (+30s) erases current overtime (keeping prior banked 30s), while session elapsed keeps counting.
     s.extend(at: at(340))
-    #expect(s.totalOvertime(at: at(340)) == 0)
+    #expect(s.totalOvertime(at: at(340)) == 30)
     #expect(s.sessionElapsed(at: at(340)) == 340)
 
     // Final working set stops rest timer between exercises, keeps session clock running.
@@ -734,8 +781,8 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
 @Test func sessionStartSurvivesRelaunchAndDecodesLegacyPayloads() throws {
     var s = RestSession()
     s.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30, at: t0)
-    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 120, at: at(120))
-    s.start(key: "set:a:1", label: "Row", kind: .working, seconds: 120, at: at(300)) // 60s banked
+    s.start(key: "set:a:0", label: "Row", kind: .working, seconds: 120, at: at(120)) // 90s warmup->set1 banked
+    s.start(key: "set:a:1", label: "Row", kind: .working, seconds: 120, at: at(300)) // +60s = 150s banked
 
     let data = try JSONEncoder().encode(s)
     let relaunched = try JSONDecoder().decode(RestSession.self, from: data)
@@ -744,7 +791,7 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     // 42m10s later (2530s), elapsed is derived from the stored timestamp.
     #expect(relaunched.sessionElapsed(at: at(2530)) == 2530)
     #expect(clockText(relaunched.sessionElapsed(at: at(2530)) ?? 0) == "42:10")
-    #expect(relaunched.banked == 60)
+    #expect(relaunched.banked == 150)
 
     // Relaunch between exercises (current == nil after final set) also restores session elapsed.
     var between = s
@@ -804,12 +851,18 @@ private func resting(_ seconds: TimeInterval = 120, kind: RestKind = .working) -
     #expect(overSummary.startedAt == t0)
     #expect(s == RestSession())
 
-    // Finishing during a running warm-up overtime does not add warm-up overtime to session total.
+    // Finishing during a running warm-up overtime counts warm-up overtime; timer tests never count.
     var wu = RestSession()
     wu.start(key: "warmup:a:0", label: "Row", kind: .warmup, seconds: 30, allowanceSeconds: 0, at: t0)
     let wuSummary = wu.finishSummary(at: at(200))
-    #expect(wuSummary.overtime == 0)
+    #expect(wuSummary.overtime == 170)
     #expect(wuSummary.startedAt == t0)
+
+    var timerTest = RestSession()
+    timerTest.start(key: "test", label: "Timer test", kind: .test, seconds: 30, allowanceSeconds: 0, at: t0)
+    let testSummary = timerTest.finishSummary(at: at(200))
+    #expect(testSummary.overtime == 0)
+    #expect(testSummary.startedAt == nil)
 }
 
 @Test func restoreSessionTimerPreservesRecentStartAndBankedAndRejectsAbandoned() {

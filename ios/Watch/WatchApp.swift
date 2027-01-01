@@ -47,18 +47,80 @@ struct MainScreen: View {
     @State private var picking = false
 
     var body: some View {
-        if let exercise = phone.state.workout.currentExercise {
-            SetLogger(exercise: exercise) { picking = true }
-                .sheet(isPresented: $picking) { ExercisePicker { picking = false } }
-        } else if phone.state.workout.exercises.isEmpty {
-            VStack(spacing: 8) {
-                Image(systemName: "iphone").font(.title2)
-                Text("Open Lift Log on your iPhone").multilineTextAlignment(.center)
+        ZStack {
+            if let exercise = phone.state.workout.currentExercise {
+                SetLogger(exercise: exercise) { picking = true }
+                    .sheet(isPresented: $picking) { ExercisePicker { picking = false } }
+            } else if phone.state.workout.exercises.isEmpty {
+                VStack(spacing: 8) {
+                    Image(systemName: "iphone").font(.title2)
+                    Text("Open Lift Log on your iPhone").multilineTextAlignment(.center)
+                }
+                .foregroundStyle(.secondary)
+            } else {
+                ExercisePicker {}
             }
-            .foregroundStyle(.secondary)
-        } else {
-            ExercisePicker {}
+            if let alert = phone.state.workout.alert {
+                ProgressionAlertOverlay(alert: alert) {
+                    phone.dismissAlert(alert.id)
+                }
+                .transition(.opacity)
+            }
         }
+    }
+}
+
+/// Mirrors the phone's PR celebration / regression warning on the Watch.
+/// Dismissing on either device dismisses it on both.
+struct ProgressionAlertOverlay: View {
+    let alert: ProgressionAlert
+    let dismiss: () -> Void
+
+    private var accent: Color {
+        alert.tone == .positive ? .green : .orange
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(spacing: 6) {
+                Image(systemName: alert.tone == .positive ? "trophy.fill" : "arrow.down.right.circle.fill")
+                    .font(.title3)
+                    .foregroundStyle(accent)
+                Text(alert.title)
+                    .font(.headline)
+                    .foregroundStyle(accent)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                Text(alert.headline)
+                    .font(.footnote.weight(.semibold))
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.8)
+                Text(ExerciseHeading(alert.exercise).exercise)
+                    .font(.caption2.weight(.medium))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                if !alert.detail.isEmpty {
+                    Text(alert.detail)
+                        .font(.caption2)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .lineLimit(3)
+                        .minimumScaleFactor(0.85)
+                }
+                Button(alert.tone == .positive ? "Continue" : "Got it", action: dismiss)
+                    .tint(accent)
+                    .controlSize(.small)
+                    .padding(.top, 2)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 6)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.96))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(alert.title). \(alert.headline)")
     }
 }
 
