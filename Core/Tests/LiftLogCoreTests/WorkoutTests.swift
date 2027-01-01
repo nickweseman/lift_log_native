@@ -765,6 +765,7 @@ private func log(_ exercise: String, set: Int? = nil, side: Side? = nil, reps: I
 
     // WatchJournal queues dismissAlert so the web page dismisses the phone overlay too
     var journal = WatchJournal()
-    #expect(journal.accept(dismiss))
+    let accepted = journal.accept(dismiss)
+    #expect(accepted)
     #expect(journal.pending == [dismiss])
 }
